@@ -161,6 +161,14 @@ function findByType(node, type) {
 	return findByType(node.children, type);
 }
 
+/** 树里是否有某个 class 名（进度条等只靠 className 区分）。 */
+function hasClass(node, className) {
+	if (node === null || typeof node !== "object") return false;
+	if (Array.isArray(node)) return node.some((child) => hasClass(child, className));
+	if (typeof node.props?.className === "string" && node.props.className.split(/\s+/).includes(className)) return true;
+	return hasClass(node.children, className);
+}
+
 /** 让挂起的 promise 落地（桩里的 useEffect 是同步执行的，异步回调要等一轮宏任务）。 */
 const flush = () => new Promise((resolve) => setTimeout(resolve, 5));
 
@@ -183,13 +191,15 @@ function grabComponent(exports, slotName, idSuffix) {
 
 /** 从已注册的字典里取文案：查不到就原样返回键名（裸键会在断言里被抓出来）。 */
 let dictT = (key) => key;
+let dictZh = {};
+let dictEn = {};
 
 function installDictT(exports, control) {
 	// apply() 里会 ctx.locale.register(NS, { zh, en })；借它把 zh 字典捞出来。
 	const ctx = {
 		effect: (fn) => fn(),
 		locale: {
-			register: (_ns, dicts) => { dictZh = dicts.zh || {}; },
+			register: (_ns, dicts) => { dictZh = dicts.zh || {}; dictEn = dicts.en || {}; },
 			bind: () => (key) => dictZh[key] !== undefined ? dictZh[key] : key,
 		},
 		slots: { inject: () => {}, register: () => ({}) },
@@ -198,7 +208,6 @@ function installDictT(exports, control) {
 	dictT = ctx.locale.bind();
 }
 
-let dictZh = {};
 let pass = 0;
 let fail = 0;
 
@@ -424,6 +433,177 @@ const safeState = {
 		findButton(loaded, "查看更多已发布版本") === null);
 	check("rollback 弹窗关闭后不留遮罩",
 		findByType(tree, "select") === null && texts(tree).join("|").includes("已是最新版本"));
+}
+
+// ── ④b 旧式纯代码备份（full:false）要标注「需联网重装」 ──────────────────────
+//
+// 新流程的备份含完整 node_modules（full:true），回滚可离线直接换回；
+// 旧式备份只有代码，必须联网重装依赖；旧服务端没有 full 字段时按新式处理，不加提示。
+{
+	const { module, control, render } = loadBundle();
+	installDictT(module, control);
+	const entry = grabComponent(module, "settings.general.item", "/upgrade");
+	const rollbacks = [
+		{ version: "0.3.0-rc.3", source: "backup", full: false },
+		{ version: "0.3.0-rc.2", source: "backup", full: true },
+		{ version: "0.3.0-rc.1", source: "backup" },
+		{ version: "0.2.1", source: "record", backupDir: null },
+	];
+	control.state = { ...baseState, latest: "0.3.0-rc.3", hasUpdate: false, rollbacks, last: null };
+
+	const tree = render(entry.component, dictT);
+	const mark = control.setCalls.length;
+	findButton(tree, "回滚…").props.onClick();
+	const opened = control.setCalls.slice(mark);
+	const pickingHook = opened.find((call) => call.value === true)?.index;
+	const pickHook = opened.find((call) => call.value === "0.3.0-rc.3")?.index;
+	check("rollback-full 两个钩子都定位到了",
+		typeof pickingHook === "number" && typeof pickHook === "number", JSON.stringify(opened));
+	control.overrides[pickingHook] = true;
+	control.overrides[pickHook] = "0.3.0-rc.3";
+
+	const panel = render(entry.component, dictT);
+	const select = findByType(panel, "select");
+	const localGroup = select === null
+		? null
+		: childList(select).find((child) => child.type === "optgroup" && child.props.label === "本地备份（免下载，秒级）");
+	const optionTexts = new Map();
+	if (localGroup !== null && localGroup !== undefined) {
+		for (const option of childList(localGroup)) {
+			if (option.type === "option") optionTexts.set(option.props.value, texts(option.children).join(""));
+		}
+	}
+	check("rollback-full full:false 显示「需联网重装」后缀",
+		(optionTexts.get("0.3.0-rc.3") || "").includes("需联网重装"),
+		JSON.stringify([...optionTexts.entries()]));
+	check("rollback-full full:true 不显示「需联网重装」后缀",
+		optionTexts.get("0.3.0-rc.2") === "0.3.0-rc.2",
+		JSON.stringify([...optionTexts.entries()]));
+	check("rollback-full 缺少 full 字段（旧服务端）不显示「需联网重装」后缀",
+		optionTexts.get("0.3.0-rc.1") === "0.3.0-rc.1",
+		JSON.stringify([...optionTexts.entries()]));
+}
+
+// ── ③b 服务端回滚中（rolling-back）是忙碌阶段，不是终态 ──────────────────────
+{
+	const { module, control, render } = loadBundle();
+	installDictT(module, control);
+	control.state = { ...baseState, phase: "rolling-back", busy: true, startedAt: Date.now() - 12000 };
+	const entry = grabComponent(module, "settings.general.item", "/upgrade");
+	const tree = render(entry.component, dictT);
+	const flat = texts(tree).join("|");
+	check("rolling-back 显示了「正在回滚…」阶段文案", flat.includes("正在回滚…"), flat);
+	check("rolling-back 阶段文案只出现一次", flat.split("正在回滚…").length - 1 === 1, flat);
+	check("rolling-back 带上了服务端起算的已等待秒数", /已等待 \d+s/.test(flat), flat);
+	const button = findButton(tree, "升级中…");
+	check("rolling-back 回滚中按钮禁用并改文案",
+		button !== null && button.props.disabled === true, JSON.stringify(button));
+	check("rolling-back 显示进度条", hasClass(tree, "rstb-track") && hasClass(tree, "rstb-barBusy"));
+	const rawKeys = texts(tree).filter((text) => /^upgrade[A-Z]/.test(text));
+	check("rolling-back 没有裸文案键", rawKeys.length === 0, rawKeys.join("、"));
+
+	// 英文文案同步存在。
+	const enT = (key) => dictEn[key] !== undefined ? dictEn[key] : key;
+	control.state = { ...baseState, phase: "rolling-back", busy: true, startedAt: Date.now() - 3000 };
+	const enFlat = texts(render(entry.component, enT)).join("|");
+	check("rolling-back 英文文案为 Rolling back…", enFlat.includes("Rolling back…"), enFlat);
+
+	// 即使服务端状态里 busy 漏传为 false，rolling-back 也必须按忙碌渲染。
+	control.state = { ...baseState, phase: "rolling-back", busy: false };
+	const treeBusyMissing = render(entry.component, dictT);
+	const flatBusyMissing = texts(treeBusyMissing).join("|");
+	const buttonBusyMissing = findButton(treeBusyMissing, "升级中…");
+	check("rolling-back busy 缺失仍按忙碌禁用按钮并显示回滚进度",
+		flatBusyMissing.includes("正在回滚…")
+		&& buttonBusyMissing !== null && buttonBusyMissing.props.disabled === true
+		&& hasClass(treeBusyMissing, "rstb-track"),
+		flatBusyMissing);
+}
+
+// ── ③c merge 收敛：服务端处于 rolling-back 时不能清掉本地忙碌状态 ────────────
+{
+	const { module, control, render } = loadBundle();
+	installDictT(module, control);
+	const entry = grabComponent(module, "settings.general.item", "/upgrade");
+	const STATE_HOOK = 0;
+	const BUSY_UI_HOOK = 3;
+	const realFetch = globalThis.fetch;
+	let scripted = null;
+	globalThis.fetch = async () => ({ ok: true, json: async () => scripted });
+	try {
+		control.state = { ...baseState, phase: "idle", busy: false };
+		control.overrides[BUSY_UI_HOOK] = true;
+		scripted = {
+			ok: true, current: "0.2.1-rc.3", latest: "0.2.1-rc.4", hasUpdate: true,
+			phase: "rolling-back", busy: false, startedAt: Date.now(),
+			last: null, pending: null, safeMode: null,
+		};
+		render(entry.component, dictT);
+		await flush();
+		const cleared = control.setCalls.some((call) => call.index === BUSY_UI_HOOK && call.value === false);
+		check("converge 回滚中不会误清本地的「升级中」", !cleared, JSON.stringify(control.setCalls));
+		const merged = control.setCalls
+			.filter((call) => call.index === STATE_HOOK)
+			.map((call) => call.value)
+			.find((value) => value && value.phase === "rolling-back");
+		check("converge rolling-back 即使 busy=false 也按忙碌合并",
+			merged !== undefined && merged.busy === true, JSON.stringify(merged));
+	} finally {
+		globalThis.fetch = realFetch;
+	}
+}
+
+// ── ⑦ 重启被服务端 409 拦住：优先展示响应 JSON 的 error 文案 ──────────────────
+{
+	const { module, control, render } = loadBundle();
+	installDictT(module, control);
+	const entry = grabComponent(module, "settings.action", "/restart");
+	// useRestart 的 hook 序号：0 confirming, 1 restarting, 2 error, 3 phase, 4 elapsed。
+	const CONFIRMING_HOOK = 0;
+	const ERROR_HOOK = 2;
+	const busyError = "升级或回滚进行中，请等待完成后再重启";
+	const realFetch = globalThis.fetch;
+	let scripted = null;
+	const hits = [];
+	globalThis.fetch = async (url, init) => {
+		hits.push({ url: String(url), init });
+		return scripted;
+	};
+	try {
+		control.overrides[CONFIRMING_HOOK] = true;
+		scripted = { ok: false, status: 409, json: async () => ({ ok: false, error: busyError }) };
+		let tree = render(entry.component, dictT);
+		const confirm = findButton(tree, "确认重启");
+		check("restart-409 确认弹窗里有「确认重启」按钮", confirm !== null);
+		let mark = control.setCalls.length;
+		confirm.props.onClick();
+		await flush();
+		check("restart-409 打的是 POST /restart",
+			hits.some((hit) => hit.url.endsWith("/dsh-restart-autostart/restart") && hit.init && hit.init.method === "POST"),
+			JSON.stringify(hits));
+		const errors = control.setCalls.slice(mark).filter((call) => call.index === ERROR_HOOK).map((call) => call.value);
+		check("restart-409 展示了服务端 error 文案", errors.includes(busyError), JSON.stringify(errors));
+		check("restart-409 不再以「HTTP 409」兜底文案覆盖",
+			!errors.some((value) => typeof value === "string" && value.includes("HTTP 409")), JSON.stringify(errors));
+		// 把 error 状态覆盖回去渲染一次，确认浮层真的印出这句原因。
+		control.overrides[ERROR_HOOK] = busyError;
+		control.overrides[CONFIRMING_HOOK] = false;
+		const flyoutFlat = texts(render(entry.component, dictT)).join("|");
+		check("restart-409 浮层里显示这句 error", flyoutFlat.includes(busyError), flyoutFlat);
+		control.overrides[ERROR_HOOK] = "";
+
+		// 响应没有 error 字段时保留原来的「重启请求失败：HTTP <status>」。
+		control.overrides[CONFIRMING_HOOK] = true;
+		scripted = { ok: false, status: 500, json: async () => ({ ok: false }) };
+		mark = control.setCalls.length;
+		findButton(render(entry.component, dictT), "确认重启").props.onClick();
+		await flush();
+		const fallbackErrors = control.setCalls.slice(mark).filter((call) => call.index === ERROR_HOOK).map((call) => call.value);
+		check("restart-409 无 error 字段时退回「重启请求失败：HTTP 500」",
+			fallbackErrors.includes("重启请求失败：HTTP 500"), JSON.stringify(fallbackErrors));
+	} finally {
+		globalThis.fetch = realFetch;
+	}
 }
 
 // ── ⑤ 状态收敛：宿主换版本后，「升级中」必须自己让位 ────────────────────────

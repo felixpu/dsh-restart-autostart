@@ -56,7 +56,7 @@ dsh plugin --profile web add github:felixpu/dsh-restart-autostart
 
 1. 打开**设置 → 通用**，滚到最下面：「当前版本 x.y.z」之后多出一行 **「DSH 主程序版本」**。
 2. 有新版本时这一行直接显示「有新版本 x.y.z」，右侧按钮是「升级并重启」；没有新版时按钮是「重新检查」，可手动查一次。
-3. 点「升级并重启」并二次确认。行下方立刻出现阶段说明与进度条：备份 → 安装（几十秒）→ 校验 → 重启；重启完成后面板随页面一起刷新恢复。
+3. 点「升级并重启」并二次确认。行下方立刻出现阶段说明与进度条：备份 → 安装（耗时取决于网络，可能数分钟）→ 校验 → 重启；重启完成后面板随页面一起刷新恢复。
 
 > 进度条是**不确定进度**的扫光条，不是百分比 —— 备份/安装/校验的真实进度拿不到（npm 不吐百分比，宿主也没有阶段性回调），钉一个假的 30% 看上去就是「卡死了」。旁边那行「正在安装新版本… · 已等待 12s」才是可信信息，秒数取自**服务端记录的起点**，所以中途刷新页面也不会从 0 重来。
 >
@@ -79,15 +79,25 @@ dsh plugin --profile web add github:felixpu/dsh-restart-autostart
 
 版本来源是 **GitHub Releases**（`dsh-v*` tag），不是 npm dist-tags —— npm 上存在「只改版本号、代码零改动」的僵尸发布，按它升级会出现「显示已是最新、实际代码没变」的假象。检查结果缓存 6 小时（未认证的 GitHub API 上限 60 次/小时），随时可点「重新检查」强制刷新。
 
-**升级为什么不会把服务搞挂**，靠三道闸：
+**升级为什么不会把服务搞挂**，靠「暂存安装 + 一次交换」：
 
 | 阶段 | 动作 | 失败后的处理 |
 |---|---|---|
-| 升级前 | 备份主程序**代码**（120KB，跳过 849MB 的 `node_modules`）+ 记录版本 | — |
-| 安装后 | `npm i -g --prefix <宿主前缀>` 后立刻 `dsh --version` 校验版本 | 立刻回滚，**不重启**（旧进程还在跑，用户几乎无感） |
-| 重启时 | 写「待验证」状态再重启；新宿主若能加载到本插件 ⇒ 升级成功，清除状态 | 宿主连续起不来 ⇒ 先进入**安全模式**隔离第三方插件；仍失败才**守护自动回滚**到旧版本 |
+| 备份 | 先拷一份主程序**代码**（120KB，跳过 `node_modules`）作为交换前的便宜保险 | — |
+| 暂存安装 | `npm i -g @deepseek-ai/dsh@<目标> --prefix <前缀>/.dsh-restart-stage-<ts>`，装进隔离的临时前缀；默认超时 30 分钟（`DSH_RESTART_INSTALL_TIMEOUT_MS` 可调） | 安装失败/超时：只删暂存目录，**现网一个字节都没动**，无需回滚、不重启 |
+| 暂存校验 | 对暂存树跑 `node <stage>/…/lib/bin.js --version`，必须等于目标版本 | 同上：现网未动，直接报失败 |
+| 交换 + 重启 | 写「待验证」状态 → 现网旧树整体移进 `backupDir/dsh`（此时才是**完整树备份**，含 `node_modules`）→ 暂存新树移进现网 → 重启 | 新宿主起不来 ⇒ 先进入**安全模式**隔离第三方插件；仍失败才由**守护用完整备份离线交换回旧版**（不联网、不跑 npm） |
 
-最后一条是关键：判据是「服务真的起来了」，而不是「npm 说装好了」。插件在重启那一刻已经随旧宿主消失，只有守护还能救场，所以回滚逻辑在 `lib/guard/guard.js` 里（`~/.dsh-restart-autostart/upgrade-pending.json` 是两者之间的唯一约定）。
+> ⚠️ 为什么不再直接 `npm i -g --prefix <宿主前缀>`：npm 全局安装会**一开始就把现网
+> `@deepseek-ai/dsh` 目录 rename 成同级的 `.dsh-<hash>`**，整个下载/解包期间现网路径是缺失的，
+> 被 SIGKILL（例如旧版的 6 分钟超时）后还会留下半成品树。2026-12-18 的 rc.3→rc.4 事故里，
+> 安装耗时超过 6 分钟被杀，回滚又用同样的原位 npm 安装且因宿主被中途重启而腰斩，
+> 新宿主最终从「rc.3 代码 + 残缺 rc.4 node_modules」的混合树启动失败。
+> 现在 npm 只碰隔离的暂存前缀，现网只在交换的微秒级 rename 窗口内变化。
+> 升级/回滚进行中（`phase = backup | install | verify | restarting | rolling-back`）时，
+> `POST /dsh-restart-autostart/restart` 会返回 `409`，不会再有中途重启把回滚/交换打断。
+
+最后一条是关键：判据是「服务真的起来了」，而不是「npm 说装好了」。插件在重启那一刻已经随旧宿主消失，只有守护还能救场，所以回滚逻辑在 `lib/guard/guard.js` 里（`~/.dsh-restart-autostart/upgrade-pending.json` 是两者之间的唯一约定；交换**之前**就会写好它，因此即便宿主在交换瞬间被杀，守护也能据此把完整旧树换回来）。
 
 > 升级只替换主程序，`~/.dsh/profiles/<name>` 里的插件文件一个字节都不会动。但新版本可能与某个第三方插件存在 API 不兼容 —— 那种情况下宿主起不来：先由守护进入安全模式把插件隔离掉，仍不行才自动回滚；如果宿主能起、只是某个插件功能异常，可在面板里手动「回滚…」挑一版退回去。
 
@@ -123,8 +133,9 @@ dsh 的启动容错只对**非核心条目**生效（详见 `dsh-app-boot` 的 `
   按名字插回会静默改变覆盖关系 —— 服务起得来，但行为已经不对了。
   若肇事插件仍在、服务又起不来，守护会再次判定并重新进入安全模式，不会让人失去服务。
 - **回滚…**：打开**版本选择**，把主程序退到任意一版（安全模式下依然可用）。下拉里有两个分组：
-  - **本地备份（免下载，秒级）**：`backups/` 里的历史版本 + 上次升级记录里的来源版本 ——
-    直接换代码，不联网、不 npm，最稳；
+  - **本地备份（免下载，秒级）**：`backups/` 里升级时留下的**完整树备份**（含 `node_modules`）——
+    直接离线交换恢复，不联网、不 npm；旧版本留下的「纯代码备份」仍会列出，但需经暂存安装
+    从 npm 取回旧版后再交换（同样不原地改动现网树）；
   - **已发布版本（需联网下载）**：本地没有的旧版，点「查看更多已发布版本」现查 GitHub
     （默认不查：未认证 60 次/小时，看一眼面板不需要这份清单）。已经在本地或正是当前运行中的
     版本不会重复列出。
@@ -173,7 +184,8 @@ dsh 的启动容错只对**非核心条目**生效（详见 `dsh-app-boot` 的 `
 | `~/.dsh-restart-autostart/upgrade-pending.json` | 「升级待验证」状态，插件与守护之间的唯一约定 |
 | `~/.dsh-restart-autostart/upgrade-last.json` | 上次升级结果（重启后仍能告诉用户成没成） |
 | `~/.dsh-restart-autostart/safe-mode.json` | 安全模式状态（守护写、插件读与解除）：被摘掉的 bundle、原始顺序快照、疑似肇事插件、诊断片段 |
-| `~/.dsh-restart-autostart/backups/dsh-<版本>-<时间>/` | 主程序代码备份，保留最近 3 份 |
+| `~/.dsh-restart-autostart/backups/dsh-<版本>-<时间>/dsh/` | 旧版本主程序备份，保留最近 3 份。新流程在交换时存入**完整树**（含 `node_modules`，可离线回滚）；升级前先放的是纯代码副本 |
+| `<宿主前缀>/.dsh-restart-stage-<时间>-<pid>-<随机>/` | 暂存安装前缀（安装/校验/交换期间临时存在，成功后清理；旧残留 1 小时后安装时自动清扫） |
 | `~/.dsh/profiles/web/package.json.bak-before-safe-mode` | 进入安全模式前的 profile 原文件（供手工恢复） |
 
 守护脚本被安装到 `~/.dsh-restart-autostart/guard.mjs` 而非包内路径 —— 因为包目录会随 pnpm 重装、换 profile、`link:` realpath 而漂移。
@@ -208,7 +220,7 @@ rm -rf ~/.dsh-restart
 | 方法 | 路径 | 用途 |
 |---|---|---|
 | `GET` | `/dsh-restart-autostart/health` | 存活探针（前端轮询判断恢复） |
-| `POST` | `/dsh-restart-autostart/restart` | 手动重启 |
+| `POST` | `/dsh-restart-autostart/restart` | 手动重启；升级/回滚进行中返回 `409` |
 | `GET` | `/dsh-restart-autostart/autostart/status` | 读取自启状态 |
 | `POST` | `/dsh-restart-autostart/autostart/enable` | 启用自启 |
 | `POST` | `/dsh-restart-autostart/autostart/disable` | 停用自启 |
@@ -217,7 +229,7 @@ rm -rf ~/.dsh-restart
 | `POST` | `/dsh-restart-autostart/upgrade/start` | 发起升级（异步执行，立即返回 `202`） |
 | `GET` | `/dsh-restart-autostart/upgrade/versions` | 列出已发布版本（回滚选版本时才调，会联网查 GitHub） |
 | `POST` | `/dsh-restart-autostart/upgrade/rollback` | 回滚；`{"version":"x.y.z"}` 指定目标版本，缺省回上一版 |
-| `POST` | `/dsh-restart-autostart/upgrade/safe-mode/clear` | 退出安全模式（装回被隔离的插件并重启；`{"restart":false}` 可只恢复不重启） |
+| `POST` | `/dsh-restart-autostart/upgrade/safe-mode/clear` | 退出安全模式（装回被隔离的插件并重启；`{"restart":false}` 可只恢复不重启）；升级/回滚进行中返回 `409` |
 
 ## 测试
 
@@ -230,6 +242,12 @@ bash test/guard-safe-mode.test.sh
 
 # 客户端组件渲染冒烟（秒级，不需要浏览器）
 node test/client-render.test.js
+
+# 升级安装/回滚安全（假 npm + 临时 HOME/prefix，不触碰真实安装）
+node test/upgrade-install.test.mjs
+
+# 守护自动回滚：完整备份树离线交换恢复、失败回退、旧式兜底（临时假 HOME）
+bash test/guard-rollback.test.sh
 ```
 
 - `guard-classify` 覆盖守护的失败分类：端口被占、起来了但非零退出、插件树加载失败、

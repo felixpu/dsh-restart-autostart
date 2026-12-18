@@ -152,9 +152,10 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		upgradeConfirm: "开始升级",
 		upgradeTimeout: "服务未在预期时间内恢复，请查看日志或手动重启。",
 		upgradeStageBackup: "正在备份主程序…",
-		upgradeStageInstall: "正在安装新版本（需要几十秒）…",
+		upgradeStageInstall: "正在安装新版本（耗时取决于网络，可能数分钟）…",
 		upgradeStageVerify: "正在校验新版本…",
 		upgradeStageRestart: "正在重启服务…",
+		upgradeStageRollback: "正在回滚…",
 		upgradeStageElapsed: "已等待 {s}s",
 		// ④ 安全模式 —— guard 在新版本起不来时把第三方 bundle 摘掉后的状态展示
 		upgradeSafeModeTitle: "已进入安全模式",
@@ -224,9 +225,10 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		upgradeConfirm: "Start upgrade",
 		upgradeTimeout: "The service did not come back in time. Check the log or restart manually.",
 		upgradeStageBackup: "Backing up the host…",
-		upgradeStageInstall: "Installing the new version (this takes a while)…",
+		upgradeStageInstall: "Installing the new version (may take several minutes)…",
 		upgradeStageVerify: "Verifying the new version…",
 		upgradeStageRestart: "Restarting the service…",
+		upgradeStageRollback: "Rolling back…",
 		upgradeStageElapsed: "waited {s}s",
 		// ④ Safe mode — shown after the guard removed third-party bundles to boot
 		upgradeSafeModeTitle: "Safe mode is active",
@@ -486,7 +488,12 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 					setRestarting(false);
 					setPhase("");
 					setElapsed(0);
-					setError(t("failed") + "HTTP " + response.status);
+					// 升级/回滚忙碌时服务端返回 409 + { error }，优先展示这句具体原因；
+					// 响应不是 JSON 或没带 error 时退回原来的 HTTP 状态文案。
+					const data = await response.json().catch(() => ({}));
+					setError(data && typeof data.error === "string" && data.error !== ""
+						? data.error
+						: t("failed") + "HTTP " + response.status);
 					return;
 				}
 			} catch {
@@ -536,8 +543,12 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 	const UI_POLL_MS = 2000;
 
 
-	/** 升级全过程的最长等待（毫秒）—— 装 849MB 依赖要几十秒，失败重试也要时间。 */
-	const UPGRADE_DEADLINE_MS = 10 * 60 * 1000;
+	/**
+	 * 升级全过程的最长等待（毫秒）。
+	 * 服务端安装超时默认 30 分钟（DSH_RESTART_INSTALL_TIMEOUT_MS 可调），
+	 * 这里取 45 分钟，覆盖慢安装 + 校验 + 重启恢复的等待，避免前端先报超时停轮询。
+	 */
+	const UPGRADE_DEADLINE_MS = 45 * 60 * 1000;
 
 	/**
 	 * 一键升级的状态与动作 —— 只给值，不管排版。
@@ -586,7 +597,8 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		const merge = react.useCallback((data) => {
 			if (!alive.current) return;
 			const phase = typeof data.phase === "string" ? data.phase : "idle";
-			const busy = data.busy === true;
+			// rolling-back 是忙碌阶段（回滚进行中），即使服务端漏传 busy 也不能当成已结束。
+			const busy = data.busy === true || phase === "rolling-back";
 			const nextCurrent = typeof data.current === "string" ? data.current : null;
 			setState({
 				loading: false,
@@ -921,16 +933,17 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		const suspects = inSafe && Array.isArray(safe.suspects) ? safe.suspects : [];
 
 		// 升级中：按钮禁用并显示当前阶段，避免重复点击。
-		const running = u.busyUi || u.busy;
+		const running = u.busyUi || u.busy || u.phase === "rolling-back";
 		const restoring = inSafe && u.busyUi;
 		const stageKey = restoring ? "upgradeSafeModeRestoring"
 			: running
 				? (u.phase === "install" ? "upgradeStageInstall"
 					: u.phase === "verify" ? "upgradeStageVerify"
-						// phase 仍是 idle 却在忙 ⇒ 本页刚点了恢复插件 / 回滚，正在等宿主重启。
-						: u.phase === "restarting" || u.waitPhase !== "" || (u.busyUi && u.phase === "idle")
-							? "upgradeStageRestart"
-							: "upgradeStageBackup")
+						: u.phase === "rolling-back" && u.waitPhase === "" ? "upgradeStageRollback"
+							// phase 仍是 idle 却在忙 ⇒ 本页刚点了恢复插件 / 回滚，正在等宿主重启。
+							: u.phase === "restarting" || u.waitPhase !== "" || (u.busyUi && u.phase === "idle")
+								? "upgradeStageRestart"
+								: "upgradeStageBackup")
 				: "";
 
 		// 升级期间的 1s 心跳。只有升级中才挂，避免设置页空转重渲染。
@@ -947,7 +960,7 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		// 「已等待 Ns」：优先用**服务端记录的起点**，所以中途刷新页面也不会从 0 重来；
 		// 只在服务端确实在跑升级流程时采信它（否则那份时间戳可能是几小时前那次升级的）。
 		const serverActive = u.phase === "backup" || u.phase === "install"
-			|| u.phase === "verify" || u.phase === "restarting";
+			|| u.phase === "verify" || u.phase === "restarting" || u.phase === "rolling-back";
 		const stageBase = running
 			? (serverActive && typeof u.startedAt === "number" && u.startedAt > 0 ? u.startedAt : localStart.current)
 			: 0;
@@ -1069,7 +1082,10 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 					rollbacks.map((item) => react.createElement("option", {
 						key: item.version,
 						value: item.version,
-					}, item.version + (item.source === "backup" ? "" : t("upgradeRollbackNeedNet"))))));
+					// 新流程的完整树备份（full===true）可离线秒级恢复；旧式纯代码备份
+					// （source 仍是 backup 但 full===false）回滚要联网经暂存安装取回旧版，
+					// 不能标成「免下载」。旧服务端不返回 full 字段时按可离线处理。
+					}, item.version + ((item.source === "backup" && item.full !== false) ? "" : t("upgradeRollbackNeedNet"))))));
 			}
 			if (Array.isArray(published)) {
 				// 本地已有的版本不再重复列出（它们是同一个版本号，选了也只是走本地那条路径）。
