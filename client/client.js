@@ -247,8 +247,8 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 	 *
 	 * 前缀 rstb- 同时服务两处渲染（标题栏按钮 + 通用页自启行），故只注入一份样式表。
 	 *
-	 * ⚠️ 所有颜色/圆角/阴影一律走主题 token，且必须是【实报名单】里的名字
-	 * （用 cordis_inspect_query 的 client/Theme listTokens 核对过）——
+	 * ⚠️ 所有颜色/圆角/阴影一律走主题 token，且必须是官方主题样式表
+	 * （@deepseek-ai/dsh-client-ui-theme 的 design-platform.css）里真实声明的名字；
 	 * 例如文字色是 --dsw-alias-label-primary 而不是 --dsw-alias-text-primary，
 	 * 后者根本不存在，只能靠 fallback 蒙对。写明 fallback 是为了主题缺失时仍可用。
 	 */
@@ -257,15 +257,22 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		".rstb-rowText{display:flex;flex-direction:column;gap:2px;min-width:0}" +
 		".rstb-title{font-size:13px;line-height:20px;font-weight:500;color:var(--dsw-alias-label-primary,inherit)}" +
 		".rstb-desc{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#8a8a8a)}" +
-		".rstb-btn{height:28px;padding:0 14px;border-radius:6px;border:1px solid transparent;font-size:12px;font-weight:600;line-height:18px;cursor:pointer;background:var(--dsw-alias-button-primary-fill,#4f6ef7);color:#fff}" +
-		".rstb-btn:hover:not(:disabled){filter:brightness(1.08)}" +
-		".rstb-btn:disabled{opacity:.55;cursor:default}" +
-		".rstb-btnGhost{background:transparent;color:var(--dsw-alias-label-secondary,inherit);border-color:var(--dsw-alias-border-l2,#e5e5e5)}" +
+		// 升级/确认按钮用主题里的蓝色信息填充（button-info-fill 明暗两套都是品牌蓝），
+		// 前景取 label-primary-foreground（浅色白、深色黑）——不能写死 #fff，否则深色下
+		// 浅蓝底白字对比度不足。填充与 hover 按平台 Forge 主操作按钮的做法，用 color-mix
+		// 与 label-primary 调和：浅色略压暗、深色略提亮，两个主题都保持可读的蓝底 + 对比文字。
+		".rstb-btn{height:28px;padding:0 14px;border-radius:var(--dsw-radius-sm,8px);border:.5px solid transparent;font-size:12px;font-weight:600;line-height:18px;font-family:inherit;cursor:pointer;background:var(--dsw-alias-button-info-fill,#4f6ef7);background:color-mix(in srgb,var(--dsw-alias-button-info-fill,#4f6ef7) 92%,var(--dsw-alias-label-primary,#000));color:var(--dsw-alias-label-primary-foreground,#fff)}" +
+		".rstb-btn:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-button-info-fill,#4f6ef7) 85%,var(--dsw-alias-label-primary,#000))}" +
+		".rstb-btn:disabled{opacity:.4;cursor:not-allowed}" +
+		// 次按钮对齐平台 Button variant="outline"：主文字色 + border-l3 内描边，
+		// 避免浅色主题下用 label-secondary 配 border-l2 导致描边与文字都太淡。
+		".rstb-btnGhost{background:transparent;color:var(--dsw-alias-label-primary,inherit);box-shadow:inset 0 0 0 .5px var(--dsw-alias-border-l3,#0000001f)}" +
 		".rstb-btnGhost:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,#0000000d)}" +
-		".rstb-btnSolidDanger{background:var(--dsw-alias-state-error-primary,#d1242f);color:var(--dsw-alias-label-primary-foreground,#fff)}" +
+		".rstb-btnGhost:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active,#0000001a)}" +
+		".rstb-btnSolidDanger{background:var(--dsw-alias-state-error-primary,#d1242f);color:var(--dsw-alias-label-primary-foreground,#fff);box-shadow:none}" +
 		".rstb-btnSolidDanger:hover:not(:disabled){filter:brightness(1.08)}" +
 		".rstb-track{height:4px;border-radius:2px;background:var(--dsw-alias-interactive-bg-hover,#00000014);overflow:hidden}" +
-		".rstb-bar{height:100%;border-radius:2px;background:var(--dsw-alias-button-primary-fill,#4f6ef7);transition:width .3s ease}" +
+		".rstb-bar{height:100%;border-radius:2px;background:var(--dsw-alias-button-info-fill,#4f6ef7);transition:width .3s ease}" +
 		// 不确定进度：备份/安装/校验的真实进度**拿不到**（npm 不吐百分比，宿主也没阶段性回调）。
 		// 与其钉一个假的 30% 让用户以为卡住了，不如老实做「还在动」的扫光 ——
 		// 它要传达的信息只有一条：进程活着。真实信息交给旁边的文字与秒数。
@@ -301,11 +308,11 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		".rstb-actions{display:flex;flex:none;align-items:center;gap:8px}" +
 		// 安全模式告警块：这是「你的插件被摘掉了」这种事，必须比普通小字显眼。
 		// 用 warning 色描边 + 浅底，而不是红色：服务是好的，只是功能少了几个。
-		".rstb-safe{display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:6px;border:1px solid var(--dsw-alias-state-warning-primary,#bf8700);background:var(--dsw-alias-state-warning-bg,#bf870014)}" +
-		".rstb-safeTitle{font-size:12px;line-height:18px;font-weight:600;color:var(--dsw-alias-state-warning-primary,#bf8700)}" +
+		".rstb-safe{display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:6px;border:1px solid var(--dsw-alias-state-warn-primary,#bf8700);background:var(--dsw-alias-state-warn-tertiary,#fef5e7)}" +
+		".rstb-safeTitle{font-size:12px;line-height:18px;font-weight:600;color:var(--dsw-alias-state-warn-primary,#bf8700)}" +
 		".rstb-safeItem{font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,inherit);word-break:break-word}" +
 		".rstb-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;word-break:break-all}" +
-		".rstb-select{width:100%;box-sizing:border-box;height:30px;padding:0 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2,#e5e5e5);background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-primary,inherit);font-size:12px;font-family:inherit}" +
+		".rstb-select{width:100%;box-sizing:border-box;height:30px;padding:0 8px;border-radius:var(--dsw-radius-sm,8px);border:.5px solid var(--dsw-alias-border-l4,#00000029);background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,inherit);font-size:12px;font-family:inherit}" +
 		".rstb-rowGroup{display:block}";
 
 	/** 注入一次本插件样式（按 tagId 去重，避免重复挂载时叠加）。 */

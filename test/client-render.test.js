@@ -704,6 +704,41 @@ const safeState = {
 		late.control.injected.every((item) => !item.id.endsWith("/hide-official-version.css")));
 }
 
+// ── ⑦ 主题配色回归（升级/确认按钮 + 次按钮 + 告警 + 下拉）──────────────
+//
+// 真实故障：升级行按钮写死 color:#fff，且填充取 button-primary-fill —— 该 token 在
+// 浅色解析为近黑、深色解析为近白，于是深色主题白底白字（整颗按钮变空白），浅色主题
+// 则是一颗近黑按钮。修复后填充用明暗都为品牌蓝的 button-info-fill 调 color-mix，
+// 前景用 label-primary-foreground（浅色白 / 深色黑），两个主题都有对比度。
+{
+	const { module, control } = loadBundle();
+	installDictT(module, control);
+	const rowCss = control.injected.find((item) => item.id.endsWith("/row.css"))?.text ?? "";
+	check("theme   注入了升级行样式表", rowCss.includes(".rstb-btn{"));
+	check("theme   主按钮用蓝色 button-info-fill（浅色不再发黑）",
+		rowCss.includes("var(--dsw-alias-button-info-fill,#4f6ef7)"), rowCss.slice(0, 200));
+	check("theme   主按钮用 color-mix 调色，不依赖单主题填充",
+		rowCss.includes("color-mix(in srgb,var(--dsw-alias-button-info-fill") &&
+		rowCss.includes("var(--dsw-alias-label-primary,#000)"));
+	check("theme   主按钮前景走 label-primary-foreground，不再写死 #fff",
+		rowCss.includes("color:var(--dsw-alias-label-primary-foreground,#fff)") &&
+		!rowCss.includes("color:#fff}"),
+		rowCss.match(/\.rstb-btn\{[^}]*\}/)?.[0]);
+	check("theme   次按钮用主文字色与 border-l3 描边",
+		rowCss.includes(".rstb-btnGhost{background:transparent;color:var(--dsw-alias-label-primary,inherit)") &&
+		rowCss.includes("var(--dsw-alias-border-l3"));
+	check("theme   不再引用不存在的 state-warning token",
+		!rowCss.includes("--dsw-alias-state-warning-"));
+	check("theme   安全模式告警用 state-warn-primary/tertiary",
+		rowCss.includes("var(--dsw-alias-state-warn-primary,#bf8700)") &&
+		rowCss.includes("var(--dsw-alias-state-warn-tertiary,#fef5e7)"));
+	check("theme   下拉框用 bg-layer-3 + border-l4，深色下与弹窗背景有层次",
+		rowCss.includes("background:var(--dsw-alias-bg-layer-3,#fff)") &&
+		rowCss.includes("border:.5px solid var(--dsw-alias-border-l4"));
+	check("theme   进度条填充跟随蓝色主题 token",
+		rowCss.includes(".rstb-bar{height:100%;border-radius:2px;background:var(--dsw-alias-button-info-fill,#4f6ef7)"));
+}
+
 console.log("----------------------------------------");
 console.log(`${pass} 通过 / ${fail} 失败`);
 process.exit(fail === 0 ? 0 : 1);
