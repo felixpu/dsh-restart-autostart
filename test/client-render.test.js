@@ -161,6 +161,20 @@ function findByType(node, type) {
 	return findByType(node.children, type);
 }
 
+/** 找到第一个指定 type 的 input（password / checkbox 等）。 */
+function findInputByType(node, type) {
+	if (node === null || typeof node !== "object") return null;
+	if (Array.isArray(node)) {
+		for (const child of node) {
+			const hit = findInputByType(child, type);
+			if (hit !== null) return hit;
+		}
+		return null;
+	}
+	if (node.type === "input" && (node.props.type || "text") === type) return node;
+	return findInputByType(node.children, type);
+}
+
 /** 树里是否有某个 class 名（进度条等只靠 className 区分）。 */
 function hasClass(node, className) {
 	if (node === null || typeof node !== "object") return false;
@@ -737,6 +751,441 @@ const safeState = {
 		rowCss.includes("border:.5px solid var(--dsw-alias-border-l4"));
 	check("theme   进度条填充跟随蓝色主题 token",
 		rowCss.includes(".rstb-bar{height:100%;border-radius:2px;background:var(--dsw-alias-button-info-fill,#4f6ef7)"));
+}
+
+// ── ⑧ 微信通知卡片（「设置 → 远程连接」扩展槽）──────────────────────────────
+//
+// 组件对接宿主契约：GET /wechat/status、POST /wechat/config、POST /wechat/test。
+// 这里用 mock fetch 验证挂载读取、保存/清除/测试的请求体与界面反馈，不联网。
+{
+	const json = (body, status = 200) => ({
+		ok: status >= 200 && status < 300,
+		status,
+		json: async () => body,
+	});
+	const baseStatus = {
+		ok: true,
+		configured: false,
+		enabled: false,
+		webhookMasked: null,
+		linkAvailable: false,
+		dshVersion: "0.4.0-rc.1",
+		lastPush: null,
+	};
+	const withStatus = (patch) => ({ ...baseStatus, ...patch });
+	const enT = (key) => dictEn[key] !== undefined ? dictEn[key] : key;
+	const realFetch = globalThis.fetch;
+	const setup = () => {
+		const bundle = loadBundle();
+		installDictT(bundle.module, bundle.control);
+		const entry = grabComponent(bundle.module, "settings.remoteConnection.extensions", "/wechat");
+		return { ...bundle, entry };
+	};
+	// hook 序号见组件注释：0 status / 1 loading / 2 webhookInput / 3 enabled / 4 busy / 5 error / 6 hint
+	const STATUS = 0;
+	const LOADING = 1;
+	const INPUT = 2;
+	const ENABLED = 3;
+	const BUSY = 4;
+	const ERROR = 5;
+	const HINT = 6;
+
+	let handler = null;
+	globalThis.fetch = async (url, init) => handler(url, init);
+	const mockFetch = (fn) => {
+		const hits = [];
+		handler = async (url, init) => {
+			const hit = { url: String(url), init: init || {} };
+			hits.push(hit);
+			return fn(hit);
+		};
+		return hits;
+	};
+	const configBody = (hit) => JSON.parse(hit.init.body);
+	const isConfig = (hit) => hit.url.endsWith("/dsh-restart-autostart/wechat/config");
+	const isTest = (hit) => hit.url.endsWith("/dsh-restart-autostart/wechat/test");
+
+	try {
+		// ① 注册位置、挂载 GET、未配置时的禁用态与文案键
+		{
+			const { module, control, render, entry } = setup();
+			check("wechat 注册在远程连接扩展槽（order 100）",
+				entry.config.name === "settings.remoteConnection.extensions"
+				&& entry.config.id === "dsh-restart-autostart/wechat"
+				&& entry.config.order === 100
+				&& entry.config.locale === "dsh-restart-autostart",
+				JSON.stringify(entry.config));
+			check("wechat 英文文案键已同步注册", typeof dictEn.wxTitle === "string" && dictEn.wxTitle !== dictZh.wxTitle);
+
+			const hits = mockFetch(() => json(withStatus({})));
+			control.overrides[STATUS] = withStatus({});
+			control.overrides[LOADING] = false;
+			const tree = render(entry.component, dictT);
+			await flush();
+			check("wechat 挂载时 GET /wechat/status",
+				hits.some((hit) => hit.url.endsWith("/dsh-restart-autostart/wechat/status")
+					&& hit.init.method !== "POST"),
+				JSON.stringify(hits.map((hit) => hit.url)));
+			check("wechat GET 结果写回状态",
+				control.setCalls.some((call) => call.index === STATUS && call.value
+					&& call.value.configured === false && call.value.dshVersion === "0.4.0-rc.1"),
+				JSON.stringify(control.setCalls.filter((call) => call.index === STATUS)));
+
+			const flat = texts(tree).join("|");
+			check("wechat 标题与说明正确",
+				flat.includes("微信通知")
+				&& flat.includes("每次 DSH 重启或更新后，把当前远程连接登录链接推送到企业微信群机器人。"), flat.slice(0, 200));
+			check("wechat 显示带 token 链接的安全警示",
+				flat.includes("注意：推送内容含带 token 的登录链接，群内成员可直接访问本机 DSH，请只发到可信的群。"),
+				flat.slice(0, 400));
+			check("wechat 未配置时显示尚未推送、DSH 版本与链接未就绪提示",
+				flat.includes("最近一次推送：尚未推送")
+				&& flat.includes("当前 DSH 版本：0.4.0-rc.1")
+				&& flat.includes("当前登录链接尚未就绪，启动完成后才会发送"), flat);
+			const input = findInputByType(tree, "password");
+			check("wechat webhook 输入框为密码掩码且 placeholder 是完整示例地址",
+				input !== null
+				&& input.props.type === "password"
+				&& input.props.placeholder === "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
+				&& input.props.value === "",
+				JSON.stringify(input && input.props));
+			const box = findInputByType(tree, "checkbox");
+			check("wechat 未配置时开关禁用且 title 为未启用",
+				box !== null && box.props.disabled === true && box.props.title === "未启用",
+				JSON.stringify(box && box.props));
+			const testBtn = findButton(tree, "发送测试");
+			check("wechat 未配置时发送测试禁用、无清除按钮",
+				testBtn !== null && testBtn.props.disabled === true && findButton(tree, "清除配置") === null);
+			const rawKeys = texts(tree).filter((text) => /^wx[A-Z]/.test(text));
+			check("wechat 没有裸文案键", rawKeys.length === 0, rawKeys.join("、"));
+			const enFlat = texts(render(entry.component, enT)).join("|");
+			check("wechat 英文文案同步渲染",
+				enFlat.includes("WeChat notifications") && enFlat.includes("Not pushed yet")
+				&& enFlat.includes("Caution: pushed messages contain a login link with a token.")
+				&& !texts(render(entry.component, enT)).some((text) => /^wx[A-Z]/.test(text)),
+				enFlat.slice(0, 200));
+		}
+
+		// ② 已配置时：掩码提示、不回显已保存值、开关只改本地状态、链接就绪
+		{
+			const { control, render, entry } = setup();
+			const hits = mockFetch(() => json(withStatus({ configured: true })));
+			const masked = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=****";
+			const status = withStatus({
+				configured: true,
+				enabled: false,
+				webhookMasked: masked,
+				linkAvailable: true,
+			});
+			control.overrides[STATUS] = status;
+			control.overrides[LOADING] = false;
+			control.overrides[ENABLED] = false;
+			let tree = render(entry.component, dictT);
+			await flush();
+			const flat = texts(tree).join("|");
+			check("wechat 已配置显示掩码提示",
+				flat.includes("已保存：" + masked + "，留空表示不修改"), flat);
+			check("wechat 链接就绪时显示就绪", flat.includes("登录链接已就绪") && !flat.includes("当前登录链接尚未就绪"));
+			const input = findInputByType(tree, "password");
+			check("wechat 输入框不回显已保存 webhook", input !== null && input.props.value === "");
+			const box = findInputByType(tree, "checkbox");
+			check("wechat 已配置时开关与发送测试可用、清除配置出现",
+				box !== null && box.props.disabled !== true
+				&& findButton(tree, "发送测试").props.disabled !== true
+				&& findButton(tree, "清除配置") !== null);
+
+			const hitsBefore = hits.length;
+			const mark = control.setCalls.length;
+			box.props.onChange({ target: { checked: true } });
+			await flush();
+			check("wechat 切换开关只改本地状态不发请求",
+				hits.length === hitsBefore
+				&& control.setCalls.slice(mark).some((call) => call.index === ENABLED && call.value === true),
+				JSON.stringify(control.setCalls.slice(mark)));
+			control.overrides[ENABLED] = true;
+			tree = render(entry.component, dictT);
+			const enabledBox = findInputByType(tree, "checkbox");
+			check("wechat 启用状态 checkbox title 为已启用",
+				enabledBox !== null && enabledBox.props.title === "已启用" && enabledBox.props.checked === true);
+		}
+
+		// ③ 未配置且输入为空：保存只在前端提示，不发 POST
+		{
+			const { control, render, entry } = setup();
+			const hits = mockFetch(() => json(withStatus({})));
+			control.overrides[STATUS] = withStatus({});
+			control.overrides[LOADING] = false;
+			const tree = render(entry.component, dictT);
+			await flush();
+			const mark = control.setCalls.length;
+			findButton(tree, "保存").props.onClick();
+			await flush();
+			check("wechat 未配置留空保存：前端提示且不发配置请求",
+				hits.filter(isConfig).length === 0
+				&& control.setCalls.slice(mark).some((call) => call.index === ERROR
+					&& call.value === "请先填写企业微信群机器人 Webhook 地址"),
+				JSON.stringify(control.setCalls.slice(mark)));
+		}
+
+		// ④ 已配置且输入留空：保存不传 webhookUrl，只提交 enabled；成功清空输入并提示
+		{
+			const { control, render, entry } = setup();
+			const hits = mockFetch((hit) => {
+				if (hit.url.endsWith("/dsh-restart-autostart/wechat/status")) {
+					return json(withStatus({ configured: true, enabled: false, webhookMasked: "masked-old" }));
+				}
+				if (isConfig(hit)) {
+					const body = configBody(hit);
+					return json({ ok: true, status: withStatus({
+						configured: true,
+						enabled: body.enabled === true,
+						webhookMasked: "masked-old",
+					}) });
+				}
+				return json({ ok: false }, 404);
+			});
+			control.overrides[STATUS] = withStatus({ configured: true, enabled: false, webhookMasked: "masked-old" });
+			control.overrides[LOADING] = false;
+			control.overrides[ENABLED] = true;
+			const tree = render(entry.component, dictT);
+			await flush();
+			const mark = control.setCalls.length;
+			findButton(tree, "保存").props.onClick();
+			await flush();
+			const post = hits.find(isConfig);
+			const body = post === undefined ? null : configBody(post);
+			check("wechat 留空保存不传 webhookUrl",
+				body !== null && !Object.prototype.hasOwnProperty.call(body, "webhookUrl"),
+				JSON.stringify(body));
+			check("wechat 保存提交 enabled 布尔值、POST 与 JSON 头",
+				post !== undefined && body !== null && body.enabled === true
+				&& post.init.method === "POST"
+				&& post.init.headers && post.init.headers["content-type"] === "application/json",
+				JSON.stringify(post));
+			const calls = control.setCalls.slice(mark);
+			check("wechat 保存成功清空输入框并提示已保存",
+				calls.some((call) => call.index === INPUT && call.value === "")
+				&& calls.some((call) => call.index === HINT && call.value === "已保存"),
+				JSON.stringify(calls));
+			check("wechat 保存成功用返回 status 更新界面状态",
+				calls.some((call) => call.index === STATUS && call.value
+					&& call.value.configured === true && call.value.enabled === true),
+				JSON.stringify(calls.filter((call) => call.index === STATUS)));
+		}
+
+		// ⑤ 输入新 webhook 保存：提交 webhookUrl + enabled
+		{
+			const { control, render, entry } = setup();
+			const hits = mockFetch((hit) => {
+				if (hit.url.endsWith("/dsh-restart-autostart/wechat/status")) {
+					return json(withStatus({ configured: true, enabled: true, webhookMasked: "masked-old" }));
+				}
+				if (isConfig(hit)) {
+					return json({ ok: true, status: withStatus({
+						configured: true, enabled: false, webhookMasked: "masked-new",
+					}) });
+				}
+				return json({ ok: false }, 404);
+			});
+			const newUrl = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=new-key";
+			control.overrides[STATUS] = withStatus({ configured: true, enabled: true, webhookMasked: "masked-old" });
+			control.overrides[LOADING] = false;
+			control.overrides[INPUT] = newUrl;
+			control.overrides[ENABLED] = false;
+			const tree = render(entry.component, dictT);
+			await flush();
+			findButton(tree, "保存").props.onClick();
+			await flush();
+			const post = hits.find(isConfig);
+			const body = post === undefined ? null : configBody(post);
+			check("wechat 输入新地址保存提交 webhookUrl 与 enabled",
+				body !== null && body.webhookUrl === newUrl && body.enabled === false,
+				JSON.stringify(body));
+		}
+
+		// ⑥ 保存失败：卡片内显示「保存失败：服务端 error」
+		{
+			const { control, render, entry } = setup();
+			mockFetch((hit) => {
+				if (hit.url.endsWith("/dsh-restart-autostart/wechat/status")) return json(withStatus({ configured: true }));
+				if (isConfig(hit)) return json({ ok: false, error: "invalid webhook" }, 400);
+				return json({ ok: false }, 404);
+			});
+			control.overrides[STATUS] = withStatus({ configured: true, enabled: false, webhookMasked: "masked-old" });
+			control.overrides[LOADING] = false;
+			control.overrides[INPUT] = "bad-url";
+			const tree = render(entry.component, dictT);
+			await flush();
+			const mark = control.setCalls.length;
+			findButton(tree, "保存").props.onClick();
+			await flush();
+			const calls = control.setCalls.slice(mark);
+			check("wechat 保存失败显示中文前缀+服务端 error",
+				calls.some((call) => call.index === ERROR && call.value === "保存失败：invalid webhook"),
+				JSON.stringify(calls));
+			control.overrides[ERROR] = "保存失败：invalid webhook";
+			const flat = texts(render(entry.component, dictT)).join("|");
+			check("wechat 保存失败错误在卡片内可见", flat.includes("保存失败：invalid webhook"));
+		}
+
+		// ⑦ 清除配置：仅 configured 时显示，body 为 { webhookUrl: "" }
+		{
+			const { control, render, entry } = setup();
+			const hits = mockFetch((hit) => {
+				if (hit.url.endsWith("/dsh-restart-autostart/wechat/status")) {
+					return json(withStatus({ configured: true, enabled: true, webhookMasked: "masked-old" }));
+				}
+				if (isConfig(hit)) {
+					return json({ ok: true, status: withStatus({
+						configured: false, enabled: false, webhookMasked: null,
+					}) });
+				}
+				return json({ ok: false }, 404);
+			});
+			control.overrides[STATUS] = withStatus({ configured: true, enabled: true, webhookMasked: "masked-old" });
+			control.overrides[LOADING] = false;
+			control.overrides[INPUT] = "leftover";
+			control.overrides[ENABLED] = true;
+			const tree = render(entry.component, dictT);
+			await flush();
+			const clearBtn = findButton(tree, "清除配置");
+			check("wechat 已配置时显示清除配置按钮", clearBtn !== null);
+			const mark = control.setCalls.length;
+			if (clearBtn !== null) clearBtn.props.onClick();
+			await flush();
+			const post = hits.find(isConfig);
+			const body = post === undefined ? null : configBody(post);
+			check("wechat 清除发送 webhookUrl 空串且不带 enabled",
+				body !== null && body.webhookUrl === "" && !Object.prototype.hasOwnProperty.call(body, "enabled"),
+				JSON.stringify(body));
+			const calls = control.setCalls.slice(mark);
+			check("wechat 清除成功提示已清除并清空输入框、刷新状态",
+				calls.some((call) => call.index === HINT && call.value === "已清除配置")
+				&& calls.some((call) => call.index === INPUT && call.value === "")
+				&& calls.some((call) => call.index === STATUS && call.value
+					&& call.value.configured === false),
+				JSON.stringify(calls));
+		}
+
+		// ⑧ 发送测试：成功 / 失败 / 400 的提示与 lastPush 刷新
+		{
+			const { control, render, entry } = setup();
+			const okAt = "2026-12-28T04:00:00.000Z";
+			const okStatus = withStatus({
+				configured: true, enabled: true, webhookMasked: "masked", linkAvailable: true,
+				lastPush: { ok: true, at: okAt, trigger: "test", error: null },
+			});
+			const failAt = "2026-12-28T04:05:00.000Z";
+			const failStatus = withStatus({
+				configured: true, enabled: true, webhookMasked: "masked", linkAvailable: true,
+				lastPush: { ok: false, at: failAt, trigger: "test", error: "webhook unreachable" },
+			});
+			let testReply = { http: 200, body: { ok: true, error: null, status: okStatus } };
+			const hits = mockFetch((hit) => {
+				if (hit.url.endsWith("/dsh-restart-autostart/wechat/status")) {
+					return json(withStatus({ configured: true, enabled: true, webhookMasked: "masked", linkAvailable: true }));
+				}
+				if (isTest(hit)) return json(testReply.body, testReply.http);
+				return json({ ok: false }, 404);
+			});
+			const initial = withStatus({
+				configured: true, enabled: true, webhookMasked: "masked", linkAvailable: true,
+			});
+			control.overrides[STATUS] = initial;
+			control.overrides[LOADING] = false;
+			control.overrides[ENABLED] = true;
+			const tree = render(entry.component, dictT);
+			await flush();
+			const testBtn = findButton(tree, "发送测试");
+			check("wechat 已配置非忙碌时发送测试可点", testBtn !== null && testBtn.props.disabled !== true);
+			let mark = control.setCalls.length;
+			testBtn.props.onClick();
+			await flush();
+			check("wechat 发送测试 POST /wechat/test",
+				hits.some((hit) => isTest(hit) && hit.init.method === "POST"),
+				JSON.stringify(hits.filter(isTest)));
+			let calls = control.setCalls.slice(mark);
+			check("wechat 测试成功提示「测试消息已发送」",
+				calls.some((call) => call.index === HINT && call.value === "测试消息已发送"),
+				JSON.stringify(calls));
+			check("wechat 测试成功用返回 status 刷新 lastPush",
+				calls.some((call) => call.index === STATUS && call.value && call.value.lastPush
+					&& call.value.lastPush.ok === true && call.value.lastPush.at === okAt
+					&& call.value.lastPush.trigger === "test"),
+				JSON.stringify(calls.filter((call) => call.index === STATUS)));
+
+			control.overrides[STATUS] = okStatus;
+			control.overrides[HINT] = "测试消息已发送";
+			const okFlat = texts(render(entry.component, dictT)).join("|");
+			check("wechat 状态行显示成功、本地时间与测试发送来源",
+				okFlat.includes("最近一次推送：成功 · " + new Date(okAt).toLocaleString() + " · 测试发送"),
+				okFlat);
+
+			// 失败（200 + ok:false + error + status）
+			testReply = { http: 200, body: { ok: false, error: "webhook unreachable", status: failStatus } };
+			control.overrides[HINT] = "";
+			mark = control.setCalls.length;
+			findButton(tree, "发送测试").props.onClick();
+			await flush();
+			calls = control.setCalls.slice(mark);
+			check("wechat 测试失败显示「发送失败：<error>」",
+				calls.some((call) => call.index === ERROR && call.value === "发送失败：webhook unreachable"),
+				JSON.stringify(calls));
+			check("wechat 测试失败也刷新 lastPush",
+				calls.some((call) => call.index === STATUS && call.value && call.value.lastPush
+					&& call.value.lastPush.ok === false && call.value.lastPush.error === "webhook unreachable"),
+				JSON.stringify(calls.filter((call) => call.index === STATUS)));
+			control.overrides[STATUS] = failStatus;
+			control.overrides[ERROR] = "发送失败：webhook unreachable";
+			const failFlat = texts(render(entry.component, dictT)).join("|");
+			check("wechat 状态行显示失败、本地时间、测试发送与失败原因",
+				failFlat.includes("最近一次推送：失败 · " + new Date(failAt).toLocaleString() + " · 测试发送")
+				&& failFlat.includes("失败原因：webhook unreachable"),
+				failFlat);
+
+			// 400 直接返回 { ok:false, error }，没有 status
+			testReply = { http: 400, body: { ok: false, error: "not configured" } };
+			control.overrides[ERROR] = "";
+			mark = control.setCalls.length;
+			findButton(tree, "发送测试").props.onClick();
+			await flush();
+			calls = control.setCalls.slice(mark);
+			check("wechat 测试 400 也显示服务端 error",
+				calls.some((call) => call.index === ERROR && call.value === "发送失败：not configured"),
+				JSON.stringify(calls));
+		}
+
+		// ⑨ 启动推送状态行 + 忙碌态按钮禁用文案
+		{
+			const { control, render, entry } = setup();
+			const hits = mockFetch(() => json(withStatus({ configured: true, enabled: true, webhookMasked: "masked" })));
+			const startupAt = "2026-12-28T03:00:00.000Z";
+			control.overrides[STATUS] = withStatus({
+				configured: true, enabled: true, webhookMasked: "masked", linkAvailable: true,
+				lastPush: { ok: true, at: startupAt, trigger: "startup", error: null },
+			});
+			control.overrides[LOADING] = false;
+			control.overrides[ENABLED] = true;
+			const startupFlat = texts(render(entry.component, dictT)).join("|");
+			check("wechat 状态行显示启动推送、成功与本地时间",
+				startupFlat.includes("最近一次推送：成功 · " + new Date(startupAt).toLocaleString() + " · 启动推送"),
+				startupFlat);
+
+			control.overrides[BUSY] = "test";
+			const busyTree = render(entry.component, dictT);
+			const busyBtn = findButton(busyTree, "发送中…");
+			check("wechat 测试发送中按钮禁用并显示「发送中…」",
+				busyBtn !== null && busyBtn.props.disabled === true);
+			const busyBox = findInputByType(busyTree, "checkbox");
+			check("wechat 忙碌中开关禁用", busyBox !== null && busyBox.props.disabled === true);
+			const before = hits.filter(isTest).length;
+			if (busyBtn !== null) busyBtn.props.onClick();
+			await flush();
+			check("wechat 忙碌中不重复发测试请求", hits.filter(isTest).length === before);
+		}
+	} finally {
+		globalThis.fetch = realFetch;
+	}
 }
 
 console.log("----------------------------------------");

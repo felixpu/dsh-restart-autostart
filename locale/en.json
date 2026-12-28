@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Process control",
-    "description": "Adds a Restart button to the settings panel header (reachable from any settings page without scrolling); a DSH host version row in Settings → General that checks for a newer host release and upgrades in one click (backing up first, isolating third-party plugins in safe mode when the new version cannot boot, and rolling back only if that still fails); and a Launch at system startup checkbox that writes a macOS launchd / Linux systemd / Windows service entry to start DSH on boot and restart it after a crash."
+    "description": "Adds a Restart button to the settings panel header (reachable from any settings page without scrolling); a DSH host version row in Settings → General that checks for a newer host release and upgrades in one click (backing up first, isolating third-party plugins in safe mode when the new version cannot boot, and rolling back only if that still fails); and a Launch at system startup checkbox that writes a macOS launchd / Linux systemd / Windows service entry to start DSH on boot and restart it after a crash. It also adds a \"WeChat notifications\" card at the bottom of Settings → Remote connection that pushes the current tokenized remote login link to a WeCom group bot on every DSH restart or update."
   }
 }

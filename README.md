@@ -1,6 +1,6 @@
 # dsh-restart-autostart
 
-给 DSH（DeepSeek Harness）网页版加入三处进程控制入口：
+给 DSH（DeepSeek Harness）网页版加入三处进程控制入口 + 一处远程连接通知：
 
 - **手动重启**：设置面板**标题栏**上的红色「重启」按钮（紧挨「打开配置文件」左侧）。
   任何设置分页都能点到它，不必滚动到「通用」页去找；重启后页面自动探测服务恢复。
@@ -9,6 +9,9 @@
 - **一键升级 dsh 主程序**：「设置 → 通用」最下面（版本号之后）的版本行，检查到新版即可
   备份 → 安装 → 校验 → 重启；升级后起不来时守护**先隔离第三方插件**（安全模式），
   仍不行才回滚主程序
+- **远程连接微信通知**：每次 DSH 启动/重启（含升级、回滚后的重启）时，把当前带 token
+  的远程登录链接推送到你配置的企业微信群机器人，并可在「设置 → 远程连接」页底部配置、
+  测试推送
 
 > **关于包名**：本包是 `dsh-restart` 的重命名版本 —— npm 上 `dsh-restart`
 > 已被第三方占用（维护者 anweat），故更名为 `dsh-restart-autostart` 发布。
@@ -78,6 +81,32 @@ dsh plugin --profile web add github:felixpu/dsh-restart-autostart
 > 入口不在标题栏：平台本来就在通用页底部显示「当前版本」，升级贴着版本号放，语义上是一件事；标题栏只留「重启」一个动作。进度**内联**在这一行下方而不是浮层——点下去就必须立刻有可见变化，否则容易误以为「点了没反应」。
 
 版本来源是 **GitHub Releases**（`dsh-v*` tag），不是 npm dist-tags —— npm 上存在「只改版本号、代码零改动」的僵尸发布，按它升级会出现「显示已是最新、实际代码没变」的假象。检查结果缓存 6 小时（未认证的 GitHub API 上限 60 次/小时），随时可点「重新检查」强制刷新。
+
+### 远程连接微信通知
+
+1. 在企业微信群里添加「群机器人」，复制它的 Webhook 地址：
+   `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...`
+2. 打开 **设置 → 远程连接**，滚到底部找到 **「微信通知」** 卡片。
+3. 粘贴 Webhook 地址、勾选「启用」、点「保存」。
+4. 点「发送测试」立即收一条测试消息（用来确认地址可用）。之后每次 DSH 启动/重启，
+   插件都会自动把**当前带 token 的登录链接**推到该群。
+
+推送内容是一段 text 消息：标题「【DSH 远程连接通知】」、登录链接、当前 DSH 版本、
+发送时间（北京时间）。每次进程启动都会换新 token，所以每次重启/升级后收到的链接
+都对应新进程；抓不到带 token 的入口时不会发，也不会把状态标为已推送。
+
+> ⚠️ **安全提示**：消息里的登录链接含 token，群内任何成员都能用它直接登录本机 DSH。
+> 只发到可信的群；不要把这个 Webhook 地址或登录链接转发给别人。Webhook 属于密钥：
+> 界面保存后只显示固定掩码（`key=****`），输入框不回显；日志、状态接口、状态文件
+> 都不会出现完整 webhook、登录链接或 token。错误原因在写入状态/日志前会脱敏
+> （`key=` / `token=` 值替换为 `***`）。
+
+配置与状态落盘在 `~/.dsh-restart-autostart/`：`wechat.json`（配置，权限 0600）与
+`wechat-state.json`（最近一次推送结果，权限 0600）。测试隔离可设环境变量
+`DSH_RESTART_AUTOSTART_HOME` 指向临时目录。
+
+推送失败自动重试 2 次（退避 2s、5s，单次超时 8s）；成功判定为 HTTP 200 且企业微信返回
+`errcode === 0`。失败不会阻塞启动，结果只记在日志与卡片的状态行里。
 
 **升级为什么不会把服务搞挂**，靠「暂存安装 + 一次交换」：
 
@@ -230,6 +259,9 @@ rm -rf ~/.dsh-restart
 | `GET` | `/dsh-restart-autostart/upgrade/versions` | 列出已发布版本（回滚选版本时才调，会联网查 GitHub） |
 | `POST` | `/dsh-restart-autostart/upgrade/rollback` | 回滚；`{"version":"x.y.z"}` 指定目标版本，缺省回上一版 |
 | `POST` | `/dsh-restart-autostart/upgrade/safe-mode/clear` | 退出安全模式（装回被隔离的插件并重启；`{"restart":false}` 可只恢复不重启）；升级/回滚进行中返回 `409` |
+| `GET` | `/dsh-restart-autostart/wechat/status` | 读取企业微信推送状态（只返回掩码，不泄露 webhook 与登录链接） |
+| `POST` | `/dsh-restart-autostart/wechat/config` | 保存/清除 webhook 与启用开关，如 `{"webhookUrl":"...","enabled":true}`；`webhookUrl:""` 清除 |
+| `POST` | `/dsh-restart-autostart/wechat/test` | 立即发送一条测试消息并等待结果 |
 
 ## 测试
 
@@ -242,6 +274,9 @@ bash test/guard-safe-mode.test.sh
 
 # 客户端组件渲染冒烟（秒级，不需要浏览器）
 node test/client-render.test.js
+
+# 宿主侧企业微信推送（临时目录 + mock fetch，不触碰真实配置、不外发）
+node test/wechat-host.test.js
 
 # 升级安装/回滚安全（假 npm + 临时 HOME/prefix，不触碰真实安装）
 node test/upgrade-install.test.mjs

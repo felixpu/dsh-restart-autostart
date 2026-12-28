@@ -167,6 +167,43 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		upgradeSafeModeRestoring: "正在恢复插件并重启…",
 		upgradeSafeModeRestoreTitle: "装回 {count} 个插件？",
 		upgradeSafeModeRestoreBody: "会把这些插件重新加入启动列表并重启服务。如果其中仍有不兼容的，服务可能再次起不来 —— 那时守护会再次进入安全模式，不会让你失去服务。",
+		// ⑤ 微信通知（「设置 → 远程连接」页底部）
+		wxTitle: "微信通知",
+		wxDesc: "每次 DSH 重启或更新后，把当前远程连接登录链接推送到企业微信群机器人。",
+		wxSecurityNote: "注意：推送内容含带 token 的登录链接，群内成员可直接访问本机 DSH，请只发到可信的群。",
+		wxWebhookLabel: "企业微信群机器人 Webhook",
+		wxWebhookPlaceholder: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...",
+		wxWebhookSaved: "已保存：{webhook}，留空表示不修改",
+		wxWebhookConfigured: "已配置，留空表示不修改",
+		wxEnable: "启用通知",
+		wxEnabled: "已启用",
+		wxDisabled: "未启用",
+		wxSave: "保存",
+		wxSaving: "保存中…",
+		wxTest: "发送测试",
+		wxTesting: "发送中…",
+		wxClear: "清除配置",
+		wxClearing: "清除中…",
+		wxLoading: "正在读取…",
+		wxSaved: "已保存",
+		wxCleared: "已清除配置",
+		wxTestSent: "测试消息已发送",
+		wxTestFailed: "发送失败：",
+		wxSaveFailed: "保存失败：",
+		wxClearFailed: "清除失败：",
+		wxLoadFailed: "读取微信通知配置失败：",
+		wxNeedWebhook: "请先填写企业微信群机器人 Webhook 地址",
+		wxUnknownError: "未知错误",
+		wxStatusPrefix: "最近一次推送：",
+		wxNeverPushed: "尚未推送",
+		wxPushSuccess: "成功",
+		wxPushFailed: "失败",
+		wxTriggerStartup: "启动推送",
+		wxTriggerTest: "测试发送",
+		wxPushReason: "失败原因：{error}",
+		wxDshVersion: "当前 DSH 版本：{version}",
+		wxLinkReady: "登录链接已就绪",
+		wxLinkNotReady: "当前登录链接尚未就绪，启动完成后才会发送",
 	};
 
 	const en = {
@@ -240,6 +277,43 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		upgradeSafeModeRestoring: "Restoring plugins and restarting…",
 		upgradeSafeModeRestoreTitle: "Restore {count} plugin(s)?",
 		upgradeSafeModeRestoreBody: "They will be added back to the startup list and the service will restart. If any of them is still incompatible the service may fail again — the guard will then re-enter safe mode, so you will not lose the service.",
+		// ⑤ WeChat notifications (bottom of Settings → Remote connection)
+		wxTitle: "WeChat notifications",
+		wxDesc: "After every DSH restart or update, push the current remote-connection login link to a WeChat Work group bot.",
+		wxSecurityNote: "Caution: pushed messages contain a login link with a token. Group members can access this DSH host directly — send only to trusted groups.",
+		wxWebhookLabel: "WeChat Work group bot webhook",
+		wxWebhookPlaceholder: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...",
+		wxWebhookSaved: "Saved: {webhook}. Leave blank to keep it unchanged.",
+		wxWebhookConfigured: "Configured. Leave blank to keep it unchanged.",
+		wxEnable: "Enable notifications",
+		wxEnabled: "Enabled",
+		wxDisabled: "Disabled",
+		wxSave: "Save",
+		wxSaving: "Saving…",
+		wxTest: "Send test",
+		wxTesting: "Sending…",
+		wxClear: "Clear configuration",
+		wxClearing: "Clearing…",
+		wxLoading: "Reading…",
+		wxSaved: "Saved",
+		wxCleared: "Configuration cleared",
+		wxTestSent: "Test message sent",
+		wxTestFailed: "Send failed: ",
+		wxSaveFailed: "Save failed: ",
+		wxClearFailed: "Clear failed: ",
+		wxLoadFailed: "Failed to read WeChat notification settings: ",
+		wxNeedWebhook: "Enter the WeChat Work group bot webhook URL first",
+		wxUnknownError: "Unknown error",
+		wxStatusPrefix: "Last push: ",
+		wxNeverPushed: "Not pushed yet",
+		wxPushSuccess: "Succeeded",
+		wxPushFailed: "Failed",
+		wxTriggerStartup: "startup push",
+		wxTriggerTest: "test send",
+		wxPushReason: "Reason: {error}",
+		wxDshVersion: "Current DSH version: {version}",
+		wxLinkReady: "Login link is ready",
+		wxLinkNotReady: "The login link is not ready yet — it will be sent once startup completes.",
 	};
 
 	/**
@@ -313,7 +387,31 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		".rstb-safeItem{font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,inherit);word-break:break-word}" +
 		".rstb-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;word-break:break-all}" +
 		".rstb-select{width:100%;box-sizing:border-box;height:30px;padding:0 8px;border-radius:var(--dsw-radius-sm,8px);border:.5px solid var(--dsw-alias-border-l4,#00000029);background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,inherit);font-size:12px;font-family:inherit}" +
-		".rstb-rowGroup{display:block}";
+		".rstb-rowGroup{display:block}" +
+		// ── 微信通知（「设置 → 远程连接」扩展卡片）──────────────────────
+		// 外观对齐官方远程连接页的卡片：圆角描边 + 卡片填充色，内部纵向排布。
+		// 不引用官方 CSS Modules 类名（构建哈希会随版本变化），只用同一套主题 token。
+		".rstb-wx{box-sizing:border-box;display:flex;flex-direction:column;gap:14px;min-width:0;padding:16px;border:.5px solid var(--dsw-alias-settings-card-stroke,#0000001f);border-radius:var(--dsw-radius-xl,14px);background:var(--dsw-alias-settings-card-fill,#fff);color:var(--dsw-alias-label-primary,inherit)}" +
+		".rstb-wxHead{display:flex;flex-direction:column;gap:4px;min-width:0}" +
+		".rstb-wxTitle{margin:0;font-size:14px;font-weight:500;line-height:22px;color:var(--dsw-alias-label-primary,inherit)}" +
+		".rstb-wxDesc{margin:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary,inherit);overflow-wrap:anywhere}" +
+		".rstb-wxWarn{font-size:11px;line-height:16px;color:var(--dsw-alias-state-warn-primary,#bf8700);overflow-wrap:anywhere}" +
+		".rstb-wxForm{display:flex;flex-direction:column;gap:10px;min-width:0}" +
+		".rstb-wxField{display:flex;flex-direction:column;gap:6px;min-width:0}" +
+		".rstb-wxLabel{font-size:12px;line-height:18px;font-weight:500;color:var(--dsw-alias-label-primary,inherit)}" +
+		".rstb-wxInput{box-sizing:border-box;width:100%;min-width:0;height:32px;padding:0 10px;border-radius:var(--dsw-radius-sm,8px);border:.5px solid var(--dsw-alias-border-l4,#00000029);background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,inherit);font-size:12px;line-height:18px;font-family:inherit}" +
+		".rstb-wxInput::placeholder{color:var(--dsw-alias-label-tertiary,#8a8a8a)}" +
+		".rstb-wxInput:focus{outline:none;border-color:var(--dsw-alias-button-info-fill,#4f6ef7);box-shadow:0 0 0 1px var(--dsw-alias-button-info-fill,#4f6ef7)}" +
+		".rstb-wxSwitch{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}" +
+		".rstb-wxSwitchText{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,inherit)}" +
+		".rstb-wxSwitchState{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#8a8a8a)}" +
+		".rstb-wxActions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}" +
+		".rstb-wxActions .rstb-btn{white-space:nowrap}" +
+		".rstb-wxStatus{display:flex;flex-direction:column;gap:4px;min-width:0;padding:10px 12px;border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-layer-3,#f5f5f5);border:.5px solid var(--dsw-alias-border-l2,#e5e5e5)}" +
+		".rstb-wxStatusLine{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,inherit);overflow-wrap:anywhere}" +
+		".rstb-wxStatusWarn{font-size:12px;line-height:18px;color:var(--dsw-alias-state-warn-primary,#bf8700);overflow-wrap:anywhere}" +
+		".rstb-wxNotice{font-size:12px;line-height:18px;color:var(--dsw-alias-state-success-primary,#1a7f37);overflow-wrap:anywhere}" +
+		".rstb-wxError{font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary,#d1242f);overflow-wrap:anywhere}";
 
 	/** 注入一次本插件样式（按 tagId 去重，避免重复挂载时叠加）。 */
 	function installStyles() {
@@ -1465,6 +1563,310 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		return { ...state, busy, error, statusText, toggle };
 	}
 
+	/** 把服务端返回的微信通知状态归一化，缺字段时给出安全默认值。 */
+	function normalizeWechatStatus(raw) {
+		const s = raw !== null && typeof raw === "object" ? raw : {};
+		let lastPush = null;
+		if (s.lastPush !== null && typeof s.lastPush === "object") {
+			lastPush = {
+				ok: s.lastPush.ok === true,
+				at: typeof s.lastPush.at === "string" ? s.lastPush.at : "",
+				trigger: typeof s.lastPush.trigger === "string" ? s.lastPush.trigger : "",
+				error: typeof s.lastPush.error === "string" && s.lastPush.error !== "" ? s.lastPush.error : null,
+			};
+		}
+		return {
+			configured: s.configured === true,
+			enabled: s.enabled === true,
+			webhookMasked: typeof s.webhookMasked === "string" && s.webhookMasked !== "" ? s.webhookMasked : null,
+			linkAvailable: s.linkAvailable === true,
+			dshVersion: typeof s.dshVersion === "string" ? s.dshVersion : "",
+			lastPush,
+		};
+	}
+
+	/** 把 ISO 时间格式化为本地时间；无法解析时原样返回，空值返回空串。 */
+	function formatLocalTime(value) {
+		if (typeof value !== "string" || value === "") return "";
+		const date = new Date(value);
+		if (Number.isNaN(date.getTime())) return value;
+		return date.toLocaleString();
+	}
+
+	/**
+	 * ⑤ 「微信通知」配置卡片 —— 挂在「设置 → 远程连接」页底部。
+	 *
+	 * 状态与动作都走同源插件路由：GET /wechat/status 读取，POST /wechat/config
+	 * 保存或清除，POST /wechat/test 发送测试消息。输入框是密码掩码且不回显已保存的
+	 * webhook；已保存的地址只通过掩码提示展示，避免密钥完整出现在页面上。
+	 * @param props - 插槽 props：`t` 文案函数。
+	 * @returns 卡片元素树。
+	 */
+	function WechatNotifyCard({ t }) {
+		// hook 顺序固定（测试桩按序号覆盖状态）：
+		// 0 status / 1 loading / 2 webhookInput / 3 enabled / 4 busy / 5 error / 6 hint / 7 alive
+		const [status, setStatus] = react.useState(null);
+		const [loading, setLoading] = react.useState(true);
+		const [webhookInput, setWebhookInput] = react.useState("");
+		const [enabled, setEnabled] = react.useState(false);
+		const [busy, setBusy] = react.useState("");
+		const [error, setError] = react.useState("");
+		const [hint, setHint] = react.useState("");
+		const alive = react.useRef(true);
+		react.useEffect(() => () => { alive.current = false; }, []);
+
+		/** 用服务端状态更新页面；测试桩/测试响应可保留本地未保存的启用开关。 */
+		const applyStatus = react.useCallback((raw, syncEnabled = true) => {
+			const next = normalizeWechatStatus(raw);
+			setStatus(next);
+			if (syncEnabled) setEnabled(next.enabled);
+		}, []);
+
+		const refresh = react.useCallback(async () => {
+			try {
+				const response = await fetch("/dsh-restart-autostart/wechat/status", { cache: "no-store" });
+				const data = await response.json().catch(() => ({}));
+				if (!alive.current) return;
+				if (!response.ok || data.ok === false) {
+					setLoading(false);
+					setError(t("wxLoadFailed") + (typeof data.error === "string" && data.error !== "" ? data.error : "HTTP " + response.status));
+					return;
+				}
+				applyStatus(data);
+				setLoading(false);
+			} catch (err) {
+				if (!alive.current) return;
+				setLoading(false);
+				setError(t("wxLoadFailed") + String(err && err.message ? err.message : err));
+			}
+		}, [applyStatus, t]);
+
+		react.useEffect(() => { void refresh(); }, [refresh]);
+
+		/** 保存配置：仅当输入非空才提交 webhookUrl，enabled 始终提交当前开关值。 */
+		const doSave = react.useCallback(async () => {
+			if (busy !== "") return;
+			const url = webhookInput.trim();
+			const configured = status !== null && status.configured === true;
+			if (url === "" && !configured) {
+				setHint("");
+				setError(t("wxNeedWebhook"));
+				return;
+			}
+			setBusy("save");
+			setError("");
+			setHint("");
+			const payload = { enabled: enabled === true };
+			if (url !== "") payload.webhookUrl = url;
+			try {
+				const response = await fetch("/dsh-restart-autostart/wechat/config", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(payload),
+				});
+				const data = await response.json().catch(() => ({}));
+				if (!alive.current) return;
+				if (!response.ok || data.ok === false) {
+					setError(t("wxSaveFailed") + (typeof data.error === "string" && data.error !== "" ? data.error : "HTTP " + response.status));
+					return;
+				}
+				if (data.status !== null && typeof data.status === "object") applyStatus(data.status);
+				setWebhookInput("");
+				setHint(t("wxSaved"));
+			} catch (err) {
+				if (!alive.current) return;
+				setError(t("wxSaveFailed") + String(err && err.message ? err.message : err));
+			} finally {
+				if (alive.current) setBusy("");
+			}
+		}, [applyStatus, busy, enabled, status, t, webhookInput]);
+
+		/** 清除已保存的 webhook：webhookUrl 传空串；不传 enabled，保留原值。 */
+		const doClear = react.useCallback(async () => {
+			if (busy !== "" || status === null || status.configured !== true) return;
+			setBusy("clear");
+			setError("");
+			setHint("");
+			try {
+				const response = await fetch("/dsh-restart-autostart/wechat/config", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ webhookUrl: "" }),
+				});
+				const data = await response.json().catch(() => ({}));
+				if (!alive.current) return;
+				if (!response.ok || data.ok === false) {
+					setError(t("wxClearFailed") + (typeof data.error === "string" && data.error !== "" ? data.error : "HTTP " + response.status));
+					return;
+				}
+				if (data.status !== null && typeof data.status === "object") applyStatus(data.status);
+				setWebhookInput("");
+				setHint(t("wxCleared"));
+			} catch (err) {
+				if (!alive.current) return;
+				setError(t("wxClearFailed") + String(err && err.message ? err.message : err));
+			} finally {
+				if (alive.current) setBusy("");
+			}
+		}, [applyStatus, busy, status, t]);
+
+		/** 发送测试消息：用返回的 status 刷新 lastPush，同时保留未保存的本地开关。 */
+		const doTest = react.useCallback(async () => {
+			if (busy !== "" || status === null || status.configured !== true) return;
+			setBusy("test");
+			setError("");
+			setHint("");
+			try {
+				const response = await fetch("/dsh-restart-autostart/wechat/test", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: "{}",
+				});
+				const data = await response.json().catch(() => ({}));
+				if (!alive.current) return;
+				if (data.status !== null && typeof data.status === "object") applyStatus(data.status, false);
+				if (!response.ok || data.ok !== true) {
+					const detail = typeof data.error === "string" && data.error !== ""
+						? data.error
+						: (!response.ok ? "HTTP " + response.status : t("wxUnknownError"));
+					setError(t("wxTestFailed") + detail);
+					return;
+				}
+				setHint(t("wxTestSent"));
+			} catch (err) {
+				if (!alive.current) return;
+				setError(t("wxTestFailed") + String(err && err.message ? err.message : err));
+			} finally {
+				if (alive.current) setBusy("");
+			}
+		}, [applyStatus, busy, status, t]);
+
+		const s = status !== null ? status : {
+			configured: false,
+			enabled: false,
+			webhookMasked: null,
+			linkAvailable: false,
+			dshVersion: "",
+			lastPush: null,
+		};
+		const configured = s.configured === true;
+		const working = busy !== "";
+		const locked = loading || working;
+
+		const header = react.createElement("div", { className: "rstb-wxHead", key: "head" }, [
+			react.createElement("h3", { className: "rstb-wxTitle", key: "title" }, t("wxTitle")),
+			react.createElement("p", { className: "rstb-wxDesc", key: "desc" }, t("wxDesc")),
+			react.createElement("p", { className: "rstb-wxWarn", key: "security" }, t("wxSecurityNote")),
+		]);
+
+		const fieldChildren = [
+			react.createElement("label", { className: "rstb-wxLabel", key: "label", htmlFor: "rstb-wx-webhook-input" }, t("wxWebhookLabel")),
+			react.createElement("input", {
+				key: "input",
+				id: "rstb-wx-webhook-input",
+				type: "password",
+				className: "rstb-wxInput",
+				value: webhookInput,
+				placeholder: t("wxWebhookPlaceholder"),
+				autoComplete: "off",
+				spellCheck: false,
+				"aria-label": t("wxWebhookLabel"),
+				onChange: (event) => { setWebhookInput(event.target.value); },
+			}),
+		];
+		if (configured) {
+			fieldChildren.push(react.createElement("div", { className: "rstb-note", key: "saved" },
+				s.webhookMasked !== null
+					? t("wxWebhookSaved").replace("{webhook}", s.webhookMasked)
+					: t("wxWebhookConfigured")));
+		}
+		const field = react.createElement("div", { className: "rstb-wxField", key: "field" }, fieldChildren);
+
+		const switchRow = react.createElement("div", { className: "rstb-wxSwitch", key: "switch" }, [
+			react.createElement("input", {
+				key: "box",
+				type: "checkbox",
+				className: "rstb-box",
+				checked: enabled === true,
+				disabled: !configured || locked,
+				title: enabled === true ? t("wxEnabled") : t("wxDisabled"),
+				"aria-label": t("wxEnable"),
+				onChange: (event) => { setEnabled(event.target.checked === true); },
+			}),
+			react.createElement("span", { className: "rstb-wxSwitchText", key: "text" }, t("wxEnable")),
+			react.createElement("span", { className: "rstb-wxSwitchState", key: "state" },
+				enabled === true ? t("wxEnabled") : t("wxDisabled")),
+		]);
+
+		const actionChildren = [
+			react.createElement("button", {
+				key: "save",
+				type: "button",
+				className: "rstb-btn",
+				disabled: locked,
+				onClick: () => { void doSave(); },
+			}, busy === "save" ? t("wxSaving") : t("wxSave")),
+			react.createElement("button", {
+				key: "test",
+				type: "button",
+				className: "rstb-btn rstb-btnGhost",
+				disabled: !configured || locked,
+				onClick: () => { void doTest(); },
+			}, busy === "test" ? t("wxTesting") : t("wxTest")),
+		];
+		if (configured) {
+			actionChildren.push(react.createElement("button", {
+				key: "clear",
+				type: "button",
+				className: "rstb-btn rstb-btnGhost",
+				disabled: locked,
+				onClick: () => { void doClear(); },
+			}, busy === "clear" ? t("wxClearing") : t("wxClear")));
+		}
+		const actions = react.createElement("div", { className: "rstb-wxActions", key: "actions" }, actionChildren);
+		const form = react.createElement("div", { className: "rstb-wxForm", key: "form" }, [field, switchRow, actions]);
+
+		const statusChildren = [];
+		if (s.lastPush === null) {
+			statusChildren.push(react.createElement("div", { className: "rstb-wxStatusLine", key: "push" },
+				t("wxStatusPrefix") + t("wxNeverPushed")));
+		} else {
+			const push = s.lastPush;
+			const parts = [push.ok === true ? t("wxPushSuccess") : t("wxPushFailed")];
+			const at = formatLocalTime(push.at);
+			if (at !== "") parts.push(at);
+			const trigger = push.trigger === "startup" ? t("wxTriggerStartup")
+				: push.trigger === "test" ? t("wxTriggerTest")
+					: push.trigger;
+			if (trigger !== "") parts.push(trigger);
+			if (typeof push.error === "string" && push.error !== "") {
+				parts.push(t("wxPushReason").replace("{error}", push.error));
+			}
+			statusChildren.push(react.createElement("div", { className: "rstb-wxStatusLine", key: "push" },
+				t("wxStatusPrefix") + parts.join(" · ")));
+		}
+		statusChildren.push(react.createElement("div", { className: "rstb-wxStatusLine", key: "version" },
+			t("wxDshVersion").replace("{version}", s.dshVersion !== "" ? s.dshVersion : "—")));
+		statusChildren.push(react.createElement("div", {
+			className: s.linkAvailable ? "rstb-wxStatusLine" : "rstb-wxStatusWarn",
+			key: "link",
+		}, s.linkAvailable ? t("wxLinkReady") : t("wxLinkNotReady")));
+		const statusPanel = react.createElement("div", { className: "rstb-wxStatus", key: "status" }, statusChildren);
+
+		const children = [header, form];
+		if (status !== null) children.push(statusPanel);
+		if (loading) {
+			children.push(react.createElement("div", { className: "rstb-note", key: "loading" }, t("wxLoading")));
+		}
+		if (error !== "") {
+			children.push(react.createElement("div", { className: "rstb-wxError", key: "error", role: "alert" }, error));
+		}
+		if (hint !== "") {
+			children.push(react.createElement("div", { className: "rstb-wxNotice", key: "hint", role: "status" }, hint));
+		}
+		return react.createElement("section", { className: "rstb-wx", "aria-label": t("wxTitle") }, children);
+	}
+
 	/**
 	 * 客户端插件入口：注册中英文字典，并挂三处渲染点。
 	 *
@@ -1506,6 +1908,16 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 			locale: NS,
 			inject: () => ({ t })
 		}, AutostartRow));
+
+		// ④ 微信通知：挂在「设置 → 远程连接」页底部（列表扩展槽）。
+		// 旧版 DSH 若没有这个槽，slots.inject 会按依赖等待，不会抛异常。
+		ctx.slots.inject("settings.remoteConnection.extensions", () => ctx.slots.register({
+			name: "settings.remoteConnection.extensions",
+			id: NS + "/wechat",
+			order: 100,
+			locale: NS,
+			inject: () => ({ t })
+		}, WechatNotifyCard));
 	}
 
 	exports.apply = apply;
