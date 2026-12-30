@@ -852,3 +852,22 @@ test('测试接口主动收集链接不会顺手触发启动自动推送', async
     ctx.dispose();
   }
 });
+
+test('同源校验：域名访问（trustedHosts 放行）与跨站拒绝', () => {
+  const post = (headers) => indexMod.isTrustedPost({ method: 'POST', headers });
+  // 远程域名：浏览器点击走同源解析，Host/Origin 一致应放行。
+  assert.equal(post({ host: 'dsh.wchros.cn', origin: 'https://dsh.wchros.cn' }), true);
+  // 换任何域名都只看同源性，不写死域名。
+  assert.equal(post({ host: 'dsh.example.com', origin: 'https://dsh.example.com' }), true);
+  // 跨站 Origin 拒绝。
+  assert.equal(post({ host: 'dsh.wchros.cn', origin: 'https://evil.example.com' }), false);
+  // 端口不同的 Origin 拒绝。
+  assert.equal(post({ host: 'dsh.wchros.cn', origin: 'https://dsh.wchros.cn:444' }), false);
+  // sec-fetch-site: cross-site 拒绝。
+  assert.equal(post({ host: 'dsh.wchros.cn', origin: 'https://dsh.wchros.cn', 'sec-fetch-site': 'cross-site' }), false);
+  // 本机回环、无 Origin（curl）仍放行。
+  assert.equal(post({ origin: 'http://127.0.0.1:3080' }), true);
+  assert.equal(post({ host: '127.0.0.1:3080' }), true);
+  // 非 POST 拒绝。
+  assert.equal(indexMod.isTrustedPost({ method: 'GET', headers: { host: 'dsh.wchros.cn', origin: 'https://dsh.wchros.cn' } }), false);
+});
