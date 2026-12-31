@@ -1,9 +1,7 @@
 /**
  * 升级安装 / 回滚回归测试 —— 用临时 HOME、临时 prefix、PATH 前置假 npm 隔离验证。
  *
- * 背景：2026-12-18 的事故里，`npm i -g` 在原地 retire 了运行中的主程序树，
- * 超时 SIGKILL 后留下半装树；回滚又依赖断网环境里不可用的 npm；回滚期间 phase=failed
- * 让 isBusy() 为 false，外部重启杀掉了正在回滚的宿主。修复后的设计是：
+ * 验证的设计约束：
  *   备份 → 隔离暂存安装（不动现网）→ stage 内 L1 → 写 pending → 交换完整旧树 → 重启；
  *   回滚优先用完整树备份离线恢复；rolling-back 也算活跃阶段，/restart 返回 409。
  *
@@ -11,7 +9,7 @@
  *   - 每个用例在独立子进程里跑（模块级 HOME_DIR/PENDING_FILE 在 import 时求值）；
  *   - HOME 指向临时目录；DSH_RESTART_PREFIX_DIR 指向临时 prefix；
  *   - PATH 前置 test/fixtures/fake-npm.sh 的副本，所有写操作只发生在临时目录；
- *   - 假 npm 还有一道 --prefix 白名单闸，旧实现若忽略环境变量也写不到真实前缀。
+ *   - 假 npm 还有一道 --prefix 白名单闸，忽略环境变量的实现也写不到真实前缀。
  *
  * 跑法：node test/upgrade-install.test.mjs
  * 每个检查输出 PASS/FAIL；任一用例失败或子进程异常退出，整体退出码非 0。

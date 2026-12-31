@@ -1,14 +1,14 @@
 /**
  * 客户端渲染冒烟测试 —— 只验「组件能跑出树、文案不缺、回调不炸」这三件事。
  *
- * 为什么要它：客户端 bundle 是 `window.__ModuleLoader__.load(...)` 包起来的工厂函数，
- * 在 Node 里既不能 import 也不能跑 JSX；以前那类 bug（`setOpen` 写成未定义变量、
- * 文案键删了但没删引用）在**只有真机点击**时才会暴露 —— 而真机验证要开浏览器、
- * 输 token、点进设置，重得没人愿意每次跑。这里用一套极简 React 桩把组件**真正执行**一遍，
+ * 客户端 bundle 是 `window.__ModuleLoader__.load(...)` 包起来的工厂函数，
+ * 在 Node 里既不能 import 也不能跑 JSX；这类 bug（`setOpen` 写成未定义变量、
+ * 文案键删了但没删引用）只在**真机点击**时才会暴露 —— 而真机验证要开浏览器、
+ * 输 token、点进设置。这里用一套极简 React 桩把组件**真正执行**一遍，
  * 把「点了没反应 / 控制台报错」压到一次 `node test/client-render.test.js`。
  *
  * 不验什么：样式、布局、真实 hook 语义（桩里 useEffect 不跑、setState 不重渲染）。
- * 它只能证明「没有运行时异常、没有裸文案键」，这恰好是历史故障的全部成因。
+ * 它只能证明「没有运行时异常、没有裸文案键」。
  *
  * 跑法： node test/client-render.test.js
  */
@@ -273,7 +273,7 @@ const safeState = {
 	}
 	const flat = texts(tree).join("|");
 	// 版本号**并进状态那一行**：单独占一行时，它和平台上方的「当前版本：x.y.z」
-	// 紧挨着写同样的数字，看着像渲染错了（用户就是在截图里指的这一处）；
+	// 紧挨着写同样的数字，看着像渲染错了；
 	// 完全去掉又不行 —— 回滚、对比新版都要拿它对。所以「当前版本 x · 说明」合成一行。
 	check("no-dup   当前版本只印一次（不再另起一行重复）",
 		flat.split("0.2.1-rc.3").length - 1 === 1, flat);
@@ -282,7 +282,6 @@ const safeState = {
 	const rawKeys = texts(tree).filter((text) => /^upgrade[A-Z]/.test(text));
 	check("keys     没有裸文案键（字典不缺键）", rawKeys.length === 0, rawKeys.join("、"));
 
-	// 用户的原话是「上面的当前版本就放到已是最新版本这个说明这里」——
 	// 没有新版时，版本号必须和「已是最新版本」合并成一句，而不是两行。
 	control.state = { ...baseState, latest: "0.2.1-rc.3", hasUpdate: false };
 	const upToDate = texts(entry.component({ t: dictT })).join("|");
@@ -311,8 +310,7 @@ const safeState = {
 	const rawKeys = texts(tree).filter((text) => /^upgrade[A-Z]/.test(text));
 	check("safe     没有裸文案键", rawKeys.length === 0, rawKeys.join("、"));
 
-	// 这一条针对历史 bug：按钮 onClick 里引用了作用域外的变量，点下去抛 ReferenceError，
-	// React 随即中断更新 —— 用户看到的就是「点了没反应」。
+	// 验证：onClick 不引用作用域外的变量，点击不抛 ReferenceError。
 	const button = findButton(tree, "恢复插件");
 	let clickError = null;
 	try { button.props.onClick(); } catch (error) { clickError = error; }
@@ -340,9 +338,8 @@ const safeState = {
 
 // ── ④ 回滚可以选版本：入口、弹窗、本地 / 已发布两个分组 ──────────────────────
 //
-// 旧实现把目标版本写死在按钮文案里（「回滚到 0.2.1-rc.2」）—— 只能退最近一档，
-// 想再退一档就没有路。现在点「回滚…」打开版本选择：本地备份里的任意一版（免下载）
-// 加上联网查到的已发布版本。同时「上次升级成功：x → y」那条播报已按用户要求删掉。
+// 点「回滚…」打开版本选择：本地备份里的任意一版（免下载）
+// 加上联网查到的已发布版本；界面不展示「上次升级成功」播报。
 {
 	const { module, control, render } = loadBundle();
 	installDictT(module, control);
@@ -363,7 +360,7 @@ const safeState = {
 	check("rollback 入口不再把目标版本写死在文案里",
 		findButton(tree, "回滚到 0.2.1-rc.2") === null);
 
-	// 这一条对应用户「这个提示我认为没有必要」那一句：无论 last 多新，都不该再播报。
+	// 无论 last 多新，都不应播报「上次升级成功」。
 	check("rollback 「上次升级成功」播报已移除",
 		!texts(tree).join("|").includes("上次升级"), texts(tree).join("|"));
 
@@ -449,10 +446,10 @@ const safeState = {
 		findByType(tree, "select") === null && texts(tree).join("|").includes("已是最新版本"));
 }
 
-// ── ④b 旧式纯代码备份（full:false）要标注「需联网重装」 ──────────────────────
+// ── ④b 纯代码备份（full:false）要标注「需联网重装」 ──────────────────────────
 //
-// 新流程的备份含完整 node_modules（full:true），回滚可离线直接换回；
-// 旧式备份只有代码，必须联网重装依赖；旧服务端没有 full 字段时按新式处理，不加提示。
+// 完整备份含 node_modules（full:true），回滚可离线直接换回；
+// 纯代码备份只有代码，必须联网重装依赖；服务端没有 full 字段时按完整备份处理，不加提示。
 {
 	const { module, control, render } = loadBundle();
 	installDictT(module, control);
@@ -512,7 +509,7 @@ const safeState = {
 	const button = findButton(tree, "升级中…");
 	check("rolling-back 回滚中按钮禁用并改文案",
 		button !== null && button.props.disabled === true, JSON.stringify(button));
-	// 顶部通栏进度线（shell.overlay 顶层）替代旧的行内扫光条。
+	// 顶部通栏进度线（shell.overlay 顶层）承载进度显示。
 	const topEntry = grabComponent(module, "shell.overlay", "/top-status");
 	const topTree = topEntry.component({ t: dictT });
 	check("rolling-back 顶部进度线已显示且带阶段文案",
@@ -605,14 +602,14 @@ const safeState = {
 		check("restart-409 展示了服务端 error 文案", errors.includes(busyError), JSON.stringify(errors));
 		check("restart-409 不再以「HTTP 409」兜底文案覆盖",
 			!errors.some((value) => typeof value === "string" && value.includes("HTTP 409")), JSON.stringify(errors));
-		// 错误改由顶层错误条呈现；旧浮层已移除（不依赖设置面板组件存活）。
+		// 错误由顶层错误条呈现（不依赖设置面板组件存活）。
 		const topRestart = grabComponent(module, "shell.overlay", "/top-status");
 		const topFlat = texts(topRestart.component({ t: dictT })).join("|");
 		check("restart-409 顶部错误条里显示这句 error", topFlat.includes(busyError), topFlat);
 		const dismiss = findButton(topRestart.component({ t: dictT }), "×");
 		check("restart-409 顶部错误条可手动关闭", dismiss !== null);
 
-		// 响应没有 error 字段时保留原来的「重启请求失败：HTTP <status>」。
+		// 响应没有 error 字段时退回「重启请求失败：HTTP <status>」。
 		control.overrides[CONFIRMING_HOOK] = true;
 		scripted = { ok: false, status: 500, json: async () => ({ ok: false }) };
 		mark = control.setCalls.length;
@@ -628,8 +625,7 @@ const safeState = {
 
 // ── ⑤ 状态收敛：宿主换版本后，「升级中」必须自己让位 ────────────────────────
 //
-// 这是用户截图里那个「服务早就装完、面板还写着升级中…」的直接回归测试。
-// 关键点：升级成功后是**全新宿主进程**，它的状态机从 idle 开始，phase 永远不会
+// 验证：升级成功后是**全新宿主进程**，它的状态机从 idle 开始，phase 永远不会
 // 变成 done —— 所以判据只能是「宿主版本变了」。桩不重渲染，故直接看 setBusyUi 的调用。
 {
 	const { module, control, render } = loadBundle();
@@ -685,9 +681,9 @@ const safeState = {
 // ── ⑥ 让平台的「当前版本」行让位（它和本插件的状态行写着同一个数字）──────────
 //
 // 平台那行由内置插件 `@deepseek-ai/dsh-client-ui-settings-general` 的 `CurrentVersionRow`
-// 渲染，类名是 CSS Modules 的 `<hash>_row`（本轮在真机上看到的是 `yIbyla_row`，但哈希
-// 随官方构建而变）。写死哈希等于埋一个「某次 dsh 升级后它又冒出来」的静默失效，
-// 所以实现是「读官方自己注入的那张 style 表 → 解析出真实类名 → 补一条 display:none」。
+// 渲染，类名是 CSS Modules 的 `<hash>_row`（哈希随官方构建而变）。
+// 实现是「读官方自己注入的那张 style 表 → 解析出真实类名 → 补一条 display:none」，
+// 不写死哈希。
 {
 	const OFFICIAL = "@deepseek-ai/dsh-client-ui-settings-general/CurrentVersionRow.module.css";
 
@@ -726,10 +722,8 @@ const safeState = {
 
 // ── ⑦ 主题配色回归（升级/确认按钮 + 次按钮 + 告警 + 下拉）──────────────
 //
-// 真实故障：升级行按钮写死 color:#fff，且填充取 button-primary-fill —— 该 token 在
-// 浅色解析为近黑、深色解析为近白，于是深色主题白底白字（整颗按钮变空白），浅色主题
-// 则是一颗近黑按钮。修复后填充用明暗都为品牌蓝的 button-info-fill 调 color-mix，
-// 前景用 label-primary-foreground（浅色白 / 深色黑），两个主题都有对比度。
+// 验证：升级行按钮填充用 button-info-fill 调 color-mix，前景用 label-primary-foreground，
+// 明暗两个主题都保持对比度；不写死 color:#fff，也不用填充 button-primary-fill。
 {
 	const { module, control } = loadBundle();
 	installDictT(module, control);

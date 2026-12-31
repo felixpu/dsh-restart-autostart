@@ -13,8 +13,8 @@
 #
 # ⚠️ 端口上还**不能有遗留的守卫进程**在跑。守卫会不断重启 fake-dsh 并读写
 #    autostart-<port>.count，与 check() 抢同一个计数文件，表现为随机 FAIL。
-#    实测踩过：一个没被 kill 干净的守卫把 race 的计数从 2 改成了 0，而日志里
-#    那行期望的文案明明写出来了 —— 只看日志会误判成判据错了。
+#    残留守卫会改写 race 的计数（如从 2 改成 0），即使日志里期望的文案已经写出，
+#    只看日志会误判成判据错了。
 #
 # 原理：guard.js 的 locateDsh() 按
 #         dirname(process.execPath)/../lib/node_modules/@deepseek-ai/dsh/lib/bin.js
@@ -99,7 +99,7 @@ check "slow      65s 才落 token" slow "就绪标记晚于" 0
 
 # defer：另一通道正在启动（启动锁被**存活**进程持有）→ 守护必须让路，不得自己拉 dsh。
 #
-# 这是 2026-10-12 引入的启动互斥。宿主被 kill 到新宿主 listen 之间约有 10 秒空窗
+# 这是启动互斥的意义：宿主被 kill 到新宿主 listen 之间约有 10 秒空窗
 # （新宿主在加载插件树），守护与 manual 重启脚本会双双认定「现在就我，我上」，
 # 各加载一遍插件树后抢同一个端口，输的一方报 EADDRINUSE 退出 —— 看着像随机故障。
 #
@@ -128,7 +128,7 @@ else
 fi
 
 # standby：端口先被占住。守护会永远守候，故起来后手动收掉，只验它有没有把
-# 「占用者可能不是我自己的 dsh」这个前提写进日志（这是 2026-09-26 补的可观测性）。
+# 「占用者可能不是我自己的 dsh」这个前提写进日志。
 printf '2' >"$CNT"
 : >"$LOG"
 "$NODE" -e "const s=require('net').createServer();s.listen($PORT,'127.0.0.1');setTimeout(()=>process.exit(0),20000)" &

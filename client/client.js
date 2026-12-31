@@ -565,17 +565,17 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 	/**
 	 * 让平台自带的「当前版本：x.y.z」那一行让位。
 	 *
-	 * 为什么由本插件来删：版本号已经并进本插件那行的状态说明（「当前版本 x.y.z · 已是最新版本。」），
+	 * 版本号已经并进本插件那行的状态说明（「当前版本 x.y.z · 已是最新版本。」），
 	 * 而平台那行（`@deepseek-ai/dsh-client-ui-settings-general` 的 `CurrentVersionRow`）就在正上方，
-	 * 两行写同一个数字，看着像渲染错了 —— 用户指着截图说的就是这一处。
-	 * 它是官方内置插件渲染的 `div`，我们改不了它的源码（升级 dsh 会整包覆盖），只能从样式上让它不显示。
+	 * 两行写同一个数字，看起来像渲染错了。
+	 * 它是官方内置插件渲染的 `div`，改不了它的源码（升级 dsh 会整包覆盖），只能从样式上让它不显示。
 	 *
-	 * 为什么不写死 `.yIbyla_row`：那是 CSS Modules 的构建哈希（`<hash>_row`），官方包一重新构建就变，
-	 * 写死等于埋一个「某次升级后它又冒出来」的静默失效 —— 而且不会有任何报错提醒。
-	 * 这里改为**读官方自己注入的那张 style 表**（`data-plugin-css="…/CurrentVersionRow.module.css"`），
+	 * 不写死 `.yIbyla_row`：那是 CSS Modules 的构建哈希（`<hash>_row`），官方包一重新构建就变，
+	 * 写死等于埋一个「某次升级后它又冒出来」的静默失效，且不会有任何报错提醒。
+	 * 这里**读官方自己注入的那张 style 表**（`data-plugin-css="…/CurrentVersionRow.module.css"`），
 	 * 从中解析出真实的类名再补一条 `display:none`，哈希怎么变都跟得上。
 	 *
-	 * 官方若哪天不再渲染这一行（标签不存在、或里面没有 `_row` 类），这里什么都不做 ——
+	 * 官方若不再渲染这一行（标签不存在、或里面没有 `_row` 类），这里什么都不做 ——
 	 * 宁可留着那一行，也不能误伤别的行（同一个包里还有 `DeveloperToolsRow` 等 `_row` 类）。
 	 *
 	 * @returns 无返回值；失败静默，不影响其余 UI。
@@ -624,7 +624,7 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 	 *     减少失败请求、进而消除控制台红字的主要手段。
 	 *  2. 探测用 fetch 而不是靠 setTimeout 猜时间，保证「确实活了」才跳转。
 	 *
-	 * 判据必须同时满足两条（曾经只用 /health 单条，导致跳转撞 401）：
+	 * 判据必须同时满足两条：
 	 *  a. /dsh-restart-autostart/health 返回 200 + application/json
 	 *     —— 证明新宿主已 bind、且插件行已挂载。
 	 *  b. / 返回 200 或 401 —— 证明宿主根路由与鉴权中间件已就绪。
@@ -691,10 +691,7 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 	 *
 	 * 三个状态：idle（可点击）→ confirming（二次确认）→ restarting（等待服务恢复）。
 	 * 重启会切断本页与宿主的连接，所以不能依赖重启请求本身的回包判断成功，
-	 * 只能轮询 /health 直到服务重新响应。
-	 *
-	 * 从原来的 RestartRow 整体搬出来（逻辑逐字未改），只因渲染位置从「通用设置行」
-	 * 换到了「设置面板标题栏」—— 逻辑与排版分开后，两处渲染都好写。
+	 * 只能轮询 /health 直到服务重新响应。逻辑与排版分离，便于两处渲染。
 	 * @param t - 文案函数。
 	 * @returns 状态与动作；`request()` 打开确认弹窗，`confirm()` 真正发起重启。
 	 */
@@ -869,7 +866,7 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 			});
 			// 服务端已到终态时，本地那个「我这一页点过升级」的 busyUi 必须让位。
 			// 它只是本页签的乐观状态，管不了「另一个页签发起的升级已经结束」—— 不清它，
-			// 面板就会永远停在「升级中…」，而服务端其实早已收工（实测踩到过）。
+			// 面板就会永远停在「升级中…」，而服务端其实早已收工。
 			if (!busy && (phase === "done" || phase === "failed" || phase === "rolled-back")) {
 				setBusyUi(false);
 				setWaitPhase("");
@@ -1194,8 +1191,7 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 	/**
 	 * 「DSH 主程序版本」设置行 —— 放在「设置 → 通用」的最下面。
 	 *
-	 * 位置动机：通用页底部本来就有「当前版本 x.y.z」，升级入口贴着版本号放，两件事
-	 * 在语义上是一回事；标题栏也不再挤第三个按钮（那里只留「重启」）。
+	 * 通用页底部本来就有「当前版本 x.y.z」，升级入口贴着版本号放。
 	 * order 取 10000，确保落在平台那行版本信息之后。
 	 *
 	 * 进度由页面最上方的通栏进度线承载（重启与升级共用）。确认升级后设置面板自动关闭，
@@ -1288,8 +1284,7 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		const stageSeconds = stageBase > 0 ? Math.max(0, Math.round((nowTick - stageBase) / 1000)) : 0;
 
 		// 第二行：**一行说清状态**。三种「没有新版」的成因必须分开说，否则
-		// 「还没查过」会被误读成「已是最新」；升级中则把阶段与秒数并进同一行 ——
-		// 以前阶段文案在状态行和进度条下面各印一遍，是纯粹的重复。
+		// 「还没查过」会被误读成「已是最新」；升级中则把阶段与秒数并进同一行。
 		const stateText = running
 			? (stageSeconds > 0
 				? t(stageKey) + " · " + t("upgradeStageElapsed").replace("{s}", String(stageSeconds))
@@ -1310,8 +1305,7 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 			: stateText;
 
 		// 回滚：只有真的存在可回滚的版本才给入口（本地备份或上次升级记录）。
-		// 以前按钮写死「回滚到 {上次的版本}」—— 只能回最近一次，想再退一档就没有路；
-		// 现在改成打开版本选择，可选本地备份里任意一版，也能联网挑更老的已发布版本。
+		// 点击打开版本选择，可选本地备份里任意一版，也能联网挑更老的已发布版本。
 		const rollbacks = Array.isArray(u.rollbacks) ? u.rollbacks : [];
 		const canRollback = !running && rollbacks.length > 0;
 		const action = inSafe
@@ -1344,8 +1338,7 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 			react.createElement("div", { className: "rstb-head", key: "head" }, [
 				react.createElement("div", { className: "rstb-rowText", key: "text" }, [
 					react.createElement("div", { className: "rstb-title", key: "title" }, t("upgradeRowTitle")),
-					// 版本号**不在这里重复**：平台就在这一行的正上方显示「当前版本：x.y.z」。
-					// 以前又印一遍「当前版本 x.y.z」，紧挨着的两行同样的字，看着像渲染错了。
+					// 版本号并进状态行（见 statusText），这里不重复显示。
 					react.createElement("div", { className: "rstb-note", key: "status" }, statusText),
 				]),
 				react.createElement("div", { className: "rstb-actions", key: "actions" }, buttons),
@@ -1516,13 +1509,12 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 	/**
 	 * ① 「重启」按钮 —— 挂在设置面板的全局标题栏，紧挨官方「打开配置文件」左侧。
 	 *
-	 * 位置动机：原先它在「设置 → 通用」页里，而通用页内容越堆越长，每次都要滚动才找得到；
-	 * 标题栏是**所有设置分页共用**的一行，放这里点开设置就能看到，彻底免去滚动。
+	 * 标题栏是**所有设置分页共用**的一行，点开设置就能看到，无需滚动。
 	 *
-	 * 外观刻意与官方「打开配置文件」一致（同一个 Button 组件、同样的 outline/sm），
+	 * 外观与官方「打开配置文件」一致（同一个 Button 组件、同样的 outline/sm），
 	 * 只把颜色换成 danger —— 重启会中断所有会话与后台任务，视觉上必须先给出警告信号。
 	 *
-	 * 进度与结果由页面最上方的通栏进度线/错误条承载（旧版「按钮下方小浮层」已移除）。
+	 * 进度与结果由页面最上方的通栏进度线/错误条承载。
 	 * @param props - 插槽 props：`t` 文案函数。
 	 * @returns 重启按钮。
 	 */
@@ -1556,8 +1548,8 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 			maxWidth: 260,
 		}, button);
 
-		// 旧版「按钮下方小浮层」已按用户要求移除；重启进度改由页面顶部通栏进度线承载，
-		// 失败/超时的错误条也由顶层 shell.overlay 渲染（不依赖本组件存活、不遮罩页面）。
+		// 重启进度由页面顶部通栏进度线承载，失败/超时的错误条由顶层 shell.overlay 渲染
+		// （不依赖本组件存活、不遮罩页面）。
 		const node = react.createElement("div", { className: "rstb-headerAction" }, [trigger]);
 
 		if (!r.confirming) return node;
@@ -1588,8 +1580,7 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 	/**
 	 * ② 「跟随系统启动」设置行 —— 留在「设置 → 通用」。
 	 *
-	 * 重启按钮搬去标题栏后，这一行只剩自启开关，故标题也换成它自己的名字，
-	 * 不再顶着「重启服务」的标题（否则会让人以为按钮丢了）。
+	 * 本行只包含自启开关。
 	 *
 	 * 只有勾选框可点：文字只负责触发 tooltip。勾选会**真的写入/移除系统自启条目**，
 	 * 而鼠标要停在文字上看说明，若文字也是点击区，看一眼就会误改系统配置。
@@ -2043,11 +2034,11 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 	}
 
 	/**
-	 * 客户端插件入口：注册中英文字典，并挂三处渲染点。
+	 * 客户端插件入口：注册中英文字典，并挂载各渲染点。
 	 *
-	 * 三处各注册一次、互不依赖：标题栏「更新」、标题栏「重启」、通用页「自启」行。
-	 * 标题栏两项用 order 拉开顺序（-20 在 -10 左侧），都要落在官方
-	 * 「打开配置文件」(order 0) 之前。
+	 * 各注册点互不依赖：标题栏「重启」、通用页「升级版本行」与「自启」行、
+	 * 远程连接页「微信通知」卡片、根级 shell.overlay 进度线。重启按钮落在官方
+	 * 「打开配置文件」(order 0) 左侧。
 	 * @param ctx - cordis 客户端上下文。
 	 */
 	function apply(ctx) {
