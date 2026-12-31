@@ -512,7 +512,12 @@ const safeState = {
 	const button = findButton(tree, "升级中…");
 	check("rolling-back 回滚中按钮禁用并改文案",
 		button !== null && button.props.disabled === true, JSON.stringify(button));
-	check("rolling-back 显示进度条", hasClass(tree, "rstb-track") && hasClass(tree, "rstb-barBusy"));
+	// 顶部通栏进度线（shell.overlay 顶层）替代旧的行内扫光条。
+	const topEntry = grabComponent(module, "shell.overlay", "/top-status");
+	const topTree = topEntry.component({ t: dictT });
+	check("rolling-back 顶部进度线已显示且带阶段文案",
+		hasClass(topTree, "rstb-topProgress") && hasClass(topTree, "rstb-topBar")
+		&& texts(topTree).join("|").includes("正在回滚…"), texts(topTree).join("|"));
 	const rawKeys = texts(tree).filter((text) => /^upgrade[A-Z]/.test(text));
 	check("rolling-back 没有裸文案键", rawKeys.length === 0, rawKeys.join("、"));
 
@@ -527,10 +532,11 @@ const safeState = {
 	const treeBusyMissing = render(entry.component, dictT);
 	const flatBusyMissing = texts(treeBusyMissing).join("|");
 	const buttonBusyMissing = findButton(treeBusyMissing, "升级中…");
+	const topBusyMissing = topEntry.component({ t: dictT });
 	check("rolling-back busy 缺失仍按忙碌禁用按钮并显示回滚进度",
 		flatBusyMissing.includes("正在回滚…")
 		&& buttonBusyMissing !== null && buttonBusyMissing.props.disabled === true
-		&& hasClass(treeBusyMissing, "rstb-track"),
+		&& hasClass(topBusyMissing, "rstb-topProgress"),
 		flatBusyMissing);
 }
 
@@ -599,12 +605,12 @@ const safeState = {
 		check("restart-409 展示了服务端 error 文案", errors.includes(busyError), JSON.stringify(errors));
 		check("restart-409 不再以「HTTP 409」兜底文案覆盖",
 			!errors.some((value) => typeof value === "string" && value.includes("HTTP 409")), JSON.stringify(errors));
-		// 把 error 状态覆盖回去渲染一次，确认浮层真的印出这句原因。
-		control.overrides[ERROR_HOOK] = busyError;
-		control.overrides[CONFIRMING_HOOK] = false;
-		const flyoutFlat = texts(render(entry.component, dictT)).join("|");
-		check("restart-409 浮层里显示这句 error", flyoutFlat.includes(busyError), flyoutFlat);
-		control.overrides[ERROR_HOOK] = "";
+		// 错误改由顶层错误条呈现；旧浮层已移除（不依赖设置面板组件存活）。
+		const topRestart = grabComponent(module, "shell.overlay", "/top-status");
+		const topFlat = texts(topRestart.component({ t: dictT })).join("|");
+		check("restart-409 顶部错误条里显示这句 error", topFlat.includes(busyError), topFlat);
+		const dismiss = findButton(topRestart.component({ t: dictT }), "×");
+		check("restart-409 顶部错误条可手动关闭", dismiss !== null);
 
 		// 响应没有 error 字段时保留原来的「重启请求失败：HTTP <status>」。
 		control.overrides[CONFIRMING_HOOK] = true;
@@ -749,8 +755,11 @@ const safeState = {
 	check("theme   下拉框用 bg-layer-3 + border-l4，深色下与弹窗背景有层次",
 		rowCss.includes("background:var(--dsw-alias-bg-layer-3,#fff)") &&
 		rowCss.includes("border:.5px solid var(--dsw-alias-border-l4"));
-	check("theme   进度条填充跟随蓝色主题 token",
-		rowCss.includes(".rstb-bar{height:100%;border-radius:2px;background:var(--dsw-alias-button-info-fill,#4f6ef7)"));
+	check("theme   顶部进度线用主题色渐变（不再引用已删除的 .rstb-bar）",
+		rowCss.includes(".rstb-topBar{") && rowCss.includes("var(--dsw-alias-button-info-fill,#4f6ef7)")
+		&& !rowCss.includes(".rstb-bar{"));
+	check("theme   顶部进度层 fixed + 高 z-index 且不拦截点击",
+		rowCss.includes(".rstb-topLayer{position:fixed;top:0;left:0;right:0;z-index:2147483000;pointer-events:none}"));
 }
 
 // ── ⑧ 微信通知卡片（「设置 → 远程连接」扩展槽）──────────────────────────────

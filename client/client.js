@@ -23,6 +23,8 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 	 */
 	let Tooltip = null;
 	let Button = null;
+	let createPortal = null;
+	let closeTopModal = null;
 	try {
 		const primitives = require("@deepseek-ai/dsh-client-ui-primitives");
 		Tooltip = typeof primitives.Tooltip === "function" ? primitives.Tooltip : null;
@@ -31,9 +33,147 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		Button = typeof primitives.Button === "object" || typeof primitives.Button === "function"
 			? primitives.Button
 			: null;
+		closeTopModal = typeof primitives.closeTopModal === "function" ? primitives.closeTopModal : null;
 	} catch {
 		Tooltip = null;
 		Button = null;
+	}
+	// 顶部进度线必须盖过设置弹层（其 z-index 1000、在 body 另起的层叠上下文里）；
+	// 渲染在 shell.overlay 里会被布局层的 z-index 20 压住，故 portal 到 body。
+	// react-dom 属平台 seed 模块（primitives 同款），取不到时退回就地渲染。
+	try {
+		const reactDom = require("react-dom");
+		if (reactDom && typeof reactDom.createPortal === "function") createPortal = reactDom.createPortal;
+	} catch {
+		createPortal = null;
+	}
+
+	/**
+	 * 页面顶部进度线 / 错误条的状态仓库。
+	 *
+	 * 重启与升级分别挂在设置面板的两个插槽里，设置面板一关组件就卸载；但重启/升级本身不会停。
+	 * 把状态提到模块级、由挂在 shell.overlay 的顶层组件订阅，进度线才能在设置面板关闭后仍留在页面最上方。
+	 */
+	const topStatus = (() => {
+		let current = null;
+		const listeners = new Set();
+		const notify = () => {
+			for (const listener of listeners) {
+				try { listener(current); } catch { /* 单个订阅者异常不影响其余 */ }
+			}
+		};
+		return {
+			get: () => current,
+			set(next) { current = next; notify(); },
+			clear(owner) {
+				if (current !== null && current.owner === owner) { current = null; notify(); }
+			},
+			subscribe(listener) {
+				listeners.add(listener);
+				return () => { listeners.delete(listener); };
+			},
+		};
+	})();
+
+	/** 订阅顶部状态（组件挂载时取快照，之后跟随仓库更新）。 */
+	function useTopStatus() {
+		const [snap, setSnap] = react.useState(topStatus.get());
+		react.useEffect(() => topStatus.subscribe(setSnap), []);
+		return snap;
+	}
+
+	/**
+	 * 页面最上方的通栏进度线：彩色渐变条从左到右循环扫过，只表达「进程还活着」。
+	 * 真实阶段进度拿不到（npm 不吐百分比），故不做固定百分比；文案与秒数放在进度线下方的小胶囊里。
+	 * 不拦截任何点击（pointer-events:none）、不遮罩页面 —— 重启期间页面仍可阅读与操作。
+	 * @param label - 当前阶段文案。
+	 * @param elapsedMs - 已等待毫秒数；负数表示不显示秒数。
+	 */
+	function topProgressNode(label, elapsedMs) {
+		const timed = typeof elapsedMs === "number" && elapsedMs >= 0;
+		const caption = timed ? label + " · " + (elapsedMs / 1000).toFixed(1) + "s" : label;
+		return [
+			react.createElement("div", {
+				className: "rstb-topProgress",
+				key: "line",
+				role: "progressbar",
+				"aria-label": label,
+				"aria-valuetext": caption,
+			}, react.createElement("div", { className: "rstb-topBar", key: "bar" })),
+			react.createElement("div", { className: "rstb-topCaption", key: "cap" }, caption),
+		];
+	}
+
+	/**
+	 * 关闭设置面板这层模态弹窗（含其全页遮罩）。
+	 *
+	 * 重启按钮与升级行都长在设置面板里，而设置面板是平台的模态弹窗：它开着时整页被遮罩盖住、
+	 * 不能操作。确认重启/升级后把设置面板收起来，页面恢复可操作，只剩页面顶部的进度线。
+	 * 只关「设置」这一个 dialog（data-shortcut-modal="settings"），不误关别的弹窗；
+	 * 取不到平台 API 或没有该 dialog 时静默跳过。
+	 */
+	function closeSettingsModal() {
+		if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+		try {
+			const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+			const top = dialogs.length > 0 ? dialogs[dialogs.length - 1] : null;
+			if (top === null || top.getAttribute("data-shortcut-modal") !== "settings") return;
+			if (closeTopModal !== null) closeTopModal(document);
+		} catch {
+			/* 关不掉也不影响重启/升级流程 */
+		}
+	}
+
+	/** 正在进行的本地升级/回滚/恢复流程数：>0 时设置面板卸载也不清掉顶部进度线。 */
+	let upgradeFlows = 0;
+
+	/** 把升级阶段画到顶部进度线（owner = upgrade）。 */
+	function paintUpgrade(label, elapsedMs) {
+		topStatus.set({ owner: "upgrade", kind: "progress", label, elapsed: elapsedMs });
+	}
+
+	/** 升级/回滚失败：顶部显示非模态错误条，可手动关闭。 */
+	function paintUpgradeFailure(message) {
+		topStatus.set({
+			owner: "upgrade",
+			kind: "error",
+			message,
+			dismiss: () => { topStatus.clear("upgrade"); },
+		});
+	}
+
+	/** 把服务端 phase 映射成升级阶段文案键。 */
+	function upgradeStageKey(phase) {
+		if (phase === "install") return "upgradeStageInstall";
+		if (phase === "verify") return "upgradeStageVerify";
+		if (phase === "rolling-back") return "upgradeStageRollback";
+		if (phase === "restarting") return "upgradeStageRestart";
+		return "upgradeStageBackup";
+	}
+
+	/** 非模态错误条：失败/超时时贴在顶部进度线下方，不挡页面，可手动关闭。 */
+	function topErrorNode(message, onDismiss) {
+		return react.createElement("div", { className: "rstb-topError", role: "alert" }, [
+			react.createElement("span", { key: "msg", className: "rstb-topErrorText" }, message),
+			react.createElement("button", {
+				key: "x",
+				type: "button",
+				className: "rstb-topErrorClose",
+				onClick: onDismiss,
+			}, "×"),
+		]);
+	}
+
+	/** shell.overlay 顶层组件：进度线或错误条，二者互斥；portal 到 body 盖过设置弹层。 */
+	function TopStatusLayer() {
+		const snap = useTopStatus();
+		if (snap === null) return null;
+		const layer = react.createElement("div", { className: "rstb-topLayer" },
+			snap.kind === "error" ? topErrorNode(snap.message, snap.dismiss) : topProgressNode(snap.label, snap.elapsed));
+		if (createPortal !== null && typeof document !== "undefined" && document.body) {
+			return createPortal(layer, document.body);
+		}
+		return layer;
 	}
 
 	/**
@@ -50,9 +190,10 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 	 * 之所以不放回 `settings.general.item` 并排：该槽是**单列 flex、每项一棵独立
 	 * DOM 子树**，两个注册永远并不到一行；而标题栏那一行是全局共用、位置固定的。
 	 *
-	 * 进度与错误改由标题栏按钮下方的浮层承载 —— 标题栏只有 54px 高，放不下行内文本。
-	 * 错误仍**必须可见**（例如 launchctl 不在登录域、要被叫去终端执行命令），
-	 * 藏进 tooltip 等于藏起来，故浮层在失败时保持显示、由用户手动关闭。
+	 * 进度与错误由页面最上方的通栏进度线 + 非模态错误条承载（挂根级 shell.overlay，
+	 * portal 到 body，盖过设置弹层）。重启/升级确认后自动关闭设置面板，页面恢复可操作。
+	 * 错误**必须可见**（例如 launchctl 不在登录域、要被叫去终端执行命令），
+	 * 藏进 tooltip 等于藏起来，故错误条保持显示、由用户手动关闭。
 	 */
 
 	/** 命名空间：文案与 locale 字典注册键，同时是模块加载器的 bundle id。 */
@@ -317,7 +458,7 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 	};
 
 	/**
-	 * 行样式：与通用设置其它行一致的排版，外加标题栏动作与进度浮层。
+	 * 行样式：与通用设置其它行一致的排版，外加标题栏动作与顶部进度线/错误条样式。
 	 *
 	 * 前缀 rstb- 同时服务两处渲染（标题栏按钮 + 通用页自启行），故只注入一份样式表。
 	 *
@@ -345,14 +486,18 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		".rstb-btnGhost:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active,#0000001a)}" +
 		".rstb-btnSolidDanger{background:var(--dsw-alias-state-error-primary,#d1242f);color:var(--dsw-alias-label-primary-foreground,#fff);box-shadow:none}" +
 		".rstb-btnSolidDanger:hover:not(:disabled){filter:brightness(1.08)}" +
-		".rstb-track{height:4px;border-radius:2px;background:var(--dsw-alias-interactive-bg-hover,#00000014);overflow:hidden}" +
-		".rstb-bar{height:100%;border-radius:2px;background:var(--dsw-alias-button-info-fill,#4f6ef7);transition:width .3s ease}" +
-		// 不确定进度：备份/安装/校验的真实进度**拿不到**（npm 不吐百分比，宿主也没阶段性回调）。
-		// 与其钉一个假的 30% 让用户以为卡住了，不如老实做「还在动」的扫光 ——
-		// 它要传达的信息只有一条：进程活着。真实信息交给旁边的文字与秒数。
-		".rstb-barBusy{width:34%;animation:rstbSweep 1.15s ease-in-out infinite}" +
-		"@keyframes rstbSweep{0%{transform:translateX(-105%)}100%{transform:translateX(305%)}}" +
-		".rstb-barDone{background:var(--dsw-alias-state-success-primary,#1a7f37)}" +
+		// 重启/升级进行中：页面最上方一条通栏彩色进度线（从左到右扫过），不遮罩、不阻挡操作。
+		// 固定定位 + 高 z-index，压在设置面板（z-index 1000）之上；portal 到 body 后不受任何容器裁切。
+		".rstb-topLayer{position:fixed;top:0;left:0;right:0;z-index:2147483000;pointer-events:none}" +
+		".rstb-topProgress{position:relative;height:3px;overflow:hidden;background:var(--dsw-alias-border-l2,#e5e5e5)}" +
+		".rstb-topCaption{position:absolute;top:10px;left:50%;transform:translateX(-50%);max-width:calc(100vw - 32px);box-sizing:border-box;padding:3px 10px;border-radius:999px;background:var(--dsw-alias-bg-layer-2,#fff);border:.5px solid var(--dsw-alias-border-l2,#e5e5e5);box-shadow:var(--dsw-elevation-panel,0 4px 12px #0000001f);font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,inherit);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+		".rstb-topBar{position:absolute;top:0;bottom:0;left:0;width:36%;border-radius:0 2px 2px 0;background:linear-gradient(90deg,var(--dsw-alias-button-info-fill,#4f6ef7),var(--dsw-alias-state-success-primary,#1a7f37));animation:rstbTopSweep 1.15s cubic-bezier(.4,0,.2,1) infinite}" +
+		"@keyframes rstbTopSweep{0%{transform:translateX(-110%)}100%{transform:translateX(310%)}}" +
+		"@media (prefers-reduced-motion:reduce){.rstb-topBar{animation-duration:2.5s}}" +
+		// 失败/超时提示条：非模态、可手动关闭，贴在顶部进度线下方，不遮挡页面操作。
+		".rstb-topError{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483001;pointer-events:auto;max-width:min(560px,calc(100vw - 32px));box-sizing:border-box;padding:8px 12px;border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-layer-2,#fff);border:1px solid var(--dsw-alias-state-error-primary,#d1242f);box-shadow:var(--dsw-elevation-panel,0 8px 24px #00000026);display:flex;align-items:center;gap:10px;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary,#d1242f);word-break:break-word}" +
+		".rstb-topErrorClose{flex:none;height:18px;padding:0 4px;border:none;border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-tertiary,#8a8a8a);font-size:12px;line-height:18px;cursor:pointer;font-family:inherit}" +
+		".rstb-topErrorClose:hover{background:var(--dsw-alias-interactive-bg-hover,#0000000d)}" +
 		".rstb-error{font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary,#d1242f)}" +
 		".rstb-overlay{position:fixed;inset:0;z-index:999;display:flex;align-items:center;justify-content:center;background:#00000061}" +
 		".rstb-modal{width:440px;max-width:calc(100vw - 32px);background:var(--dsw-alias-bg-layer-2,#fff);border:1px solid var(--dsw-alias-border-l2,#e5e5e5);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:10px;box-shadow:0 12px 40px #0000003d}" +
@@ -362,22 +507,15 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		".rstb-switch{flex:none;display:flex;align-items:center;gap:8px}" +
 		".rstb-box{width:16px;height:16px;accent-color:var(--dsw-alias-button-primary-fill,#4f6ef7);cursor:pointer}" +
 		".rstb-box:disabled{cursor:default;opacity:.55}" +
-		// ── 标题栏动作（重启按钮 + 进度浮层）────────────────────────────
+		// ── 标题栏动作（重启按钮）────────────────────────────────────
 		// 双类选择器（.rstb-btnDanger.rstb-btnDanger）是为了压过平台 Button 的
 		// .outline 单类样式 —— 两份 CSS 的插入顺序不确定，只能靠特异性取胜。
 		".rstb-headerAction{position:relative;display:flex;align-items:center}" +
 		".rstb-btnDanger.rstb-btnDanger{color:var(--dsw-alias-state-error-primary,#d1242f);border-color:var(--dsw-alias-state-error-primary,#d1242f)}" +
 		".rstb-btnDanger.rstb-btnDanger:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover-danger,#d1242f1a)}" +
 		".rstb-btnDanger.rstb-btnDanger:disabled{color:var(--dsw-alias-state-error-primary,#d1242f);opacity:.55;cursor:default}" +
-		".rstb-flyout{position:absolute;top:calc(100% + 8px);right:0;z-index:5;width:240px;box-sizing:border-box;padding:10px 12px;border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-2,#fff));border:1px solid var(--dsw-alias-border-l1,#e5e5e5);box-shadow:var(--dsw-elevation-panel,0 8px 24px #00000026);display:flex;flex-direction:column;gap:6px}" +
-		".rstb-flyoutHead{display:flex;align-items:baseline;justify-content:space-between;gap:8px}" +
-		".rstb-flyoutLabel{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,inherit)}" +
-		".rstb-flyoutTime{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#8a8a8a);font-variant-numeric:tabular-nums}" +
-		".rstb-flyoutError{font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary,#d1242f);word-break:break-word}" +
-		".rstb-flyoutClose{flex:none;height:18px;padding:0 4px;border:none;border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-tertiary,#8a8a8a);font-size:12px;line-height:18px;cursor:pointer;font-family:inherit}" +
-		".rstb-flyoutClose:hover{background:var(--dsw-alias-interactive-bg-hover,#0000000d)}" +
 		// ── 一键升级（通用页版本行）────────────────────────────────────
-		// 行内的小字说明与右侧按钮组。进度条复用上面的 .rstb-track/.rstb-bar。
+		// 行内的小字说明与右侧按钮组。
 		".rstb-note{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#8a8a8a);word-break:break-word}" +
 		".rstb-actions{display:flex;flex:none;align-items:center;gap:8px}" +
 		// 安全模式告警块：这是「你的插件被摘掉了」这种事，必须比普通小字显眼。
@@ -506,7 +644,7 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		const startedAt = Date.now();
 		const deadline = startedAt + POLL_TIMEOUT_MS;
 
-		// ① 静默窗口：不探测，只推进进度条。
+		// ① 静默窗口：不探测，只推进进度线。
 		while (Date.now() - startedAt < INITIAL_GRACE_MS) {
 			if (!aliveRef.current) return false;
 			await new Promise((resolve) => setTimeout(resolve, 200));
@@ -568,12 +706,14 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		// 两者只服务于「让用户看见进度」，不参与成功与否的判定。
 		const [phase, setPhase] = react.useState("");
 		const [elapsed, setElapsed] = react.useState(0);
-		// 组件卸载后停止轮询，避免对已消失的页面继续写 state。
+		// 组件卸载后停止对已消失组件写 state；但重启流程本身不能因关掉设置面板而中止——
+		// 否则顶部进度线会卡住、服务恢复后也不会刷新页面。故轮询用独立的 flow 标记。
 		const alive = react.useRef(true);
+		const flow = react.useRef(true);
 		react.useEffect(() => () => { alive.current = false; }, []);
 
 		// 等待逻辑见模块级的 waitForService：升级流程复用同一套判据。
-		const waitForRestore = react.useCallback((onTick) => waitForService(alive, onTick), []);
+		const waitForRestore = react.useCallback((onTick) => waitForService(flow, onTick), []);
 
 		/** 发起重启：POST 端点，然后等待服务恢复并刷新页面。 */
 		const doRestart = react.useCallback(async () => {
@@ -582,23 +722,25 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 			setPhase("stopping");
 			setElapsed(0);
 			setRestarting(true);
+			closeSettingsModal();
+			topStatus.set({ owner: "restart", kind: "progress", label: t("stopping"), elapsed: 0 });
 			try {
 				const response = await fetch("/dsh-restart-autostart/restart", {
 					method: "POST",
 					headers: { "content-type": "application/json" }
 				});
 				if (!response.ok) {
-					// 先关进度条再报错：渲染守卫是 restarting，故必须置 false，
-					// 否则 phase 清空后进度条仍会以 stopping 文案停留。
 					setRestarting(false);
 					setPhase("");
 					setElapsed(0);
 					// 升级/回滚忙碌时服务端返回 409 + { error }，优先展示这句具体原因；
 					// 响应不是 JSON 或没带 error 时退回原来的 HTTP 状态文案。
 					const data = await response.json().catch(() => ({}));
-					setError(data && typeof data.error === "string" && data.error !== ""
+					const failed = data && typeof data.error === "string" && data.error !== ""
 						? data.error
-						: t("failed") + "HTTP " + response.status);
+						: t("failed") + "HTTP " + response.status;
+					setError(failed);
+					topStatus.set({ owner: "restart", kind: "error", message: failed, dismiss: () => { topStatus.clear("restart"); } });
 					return;
 				}
 			} catch {
@@ -610,12 +752,15 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 				const now = Date.now();
 				if (now - lastPaint < 100) return;
 				lastPaint = now;
-				setElapsed(tick.elapsed);
-				setPhase(tick.phase);
+				if (alive.current) {
+					setElapsed(tick.elapsed);
+					setPhase(tick.phase);
+				}
+				topStatus.set({ owner: "restart", kind: "progress", label: tick.phase === "starting" ? t("starting") : t("stopping"), elapsed: tick.elapsed });
 			});
-			if (!alive.current) return;
 			if (restored) {
-				setPhase("done");
+				topStatus.clear("restart");
+				if (alive.current) setPhase("done");
 				// 必须跳到干净的 "/"，不能用 reload()：
 				// reload() 会重放当前 URL。当前地址栏是「本次进程启动时打印的」
 				// 那条带 ?token=<旧进程 token> 的 URL，而 token 每次进程启动都重新
@@ -625,11 +770,12 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 				window.location.replace("/");
 				return;
 			}
-			// 超时：先收掉进度条（守卫是 restarting），再显示错误。
+			// 超时：收掉进度线，顶部错误条给出原因。
 			setRestarting(false);
 			setPhase("");
 			setElapsed(0);
 			setError(t("timeout"));
+			topStatus.set({ owner: "restart", kind: "error", message: t("timeout"), dismiss: () => { topStatus.clear("restart"); } });
 		}, [t, waitForRestore]);
 
 		return { confirming, setConfirming, restarting, error, phase, elapsed, doRestart };
@@ -694,6 +840,8 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		const [elapsed, setElapsed] = react.useState(0);
 		const [waitPhase, setWaitPhase] = react.useState("");
 		const alive = react.useRef(true);
+		// 与用重启同一原则：关掉设置面板只停写 state，不中止升级等待与恢复刷新。
+		const flow = react.useRef(true);
 		react.useEffect(() => () => { alive.current = false; }, []);
 		// 上一次看到的宿主版本 —— 用来识别「宿主已经换了版本」，见 merge 里的说明。
 		const seenVersion = react.useRef(null);
@@ -797,77 +945,105 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 			setElapsed(0);
 			setWaitPhase("");
 			setBusyUi(true);
+			upgradeFlows += 1;
+			// 设置面板已关掉时也能看到进度：阶段、秒数、失败原因都写进页面顶部的进度线/错误条。
+			let beganAt = Date.now();
+			paintUpgrade(t("upgradeStageBackup"), 0);
 			try {
-				const response = await fetch("/dsh-restart-autostart/upgrade/start", {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: "{}",
-				});
-				const data = await response.json().catch(() => ({}));
-				if (data.status) merge(data.status);
-				if (!response.ok || data.ok === false) {
+				try {
+					const response = await fetch("/dsh-restart-autostart/upgrade/start", {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: "{}",
+					});
+					const data = await response.json().catch(() => ({}));
+					if (data.status) merge(data.status);
+					if (!response.ok || data.ok === false) {
+						const message = data.error || ("HTTP " + response.status);
+						if (alive.current) {
+							setBusyUi(false);
+							setFailure(message);
+						}
+						paintUpgradeFailure(message);
+						return;
+					}
+				} catch (err) {
+					const message = String(err && err.message ? err.message : err);
 					if (alive.current) {
 						setBusyUi(false);
-						setFailure(data.error || ("HTTP " + response.status));
+						setFailure(message);
 					}
+					paintUpgradeFailure(message);
 					return;
 				}
-			} catch (err) {
-				if (alive.current) {
-					setBusyUi(false);
-					setFailure(String(err && err.message ? err.message : err));
-				}
-				return;
-			}
 
-			// ① 盯阶段：备份 → 安装 → 校验 → 重启中。
-			const deadline = Date.now() + UPGRADE_DEADLINE_MS;
-			let leaving = false;
-			while (Date.now() < deadline && alive.current) {
-				await new Promise((resolve) => setTimeout(resolve, UPGRADE_POLL_MS));
-				if (!alive.current) return;
-				let data = null;
-				try {
-					const response = await fetch("/dsh-restart-autostart/upgrade/status", { cache: "no-store" });
-					if (response.ok) data = await response.json();
-				} catch {
-					// 宿主已经在下线：立刻转入等待恢复，别继续打卡。
+				// ① 盯阶段：备份 → 安装 → 校验 → 重启中。
+				const deadline = Date.now() + UPGRADE_DEADLINE_MS;
+				let leaving = false;
+				while (Date.now() < deadline && flow.current) {
+					await new Promise((resolve) => setTimeout(resolve, UPGRADE_POLL_MS));
+					if (!flow.current) return;
+					let data = null;
+					try {
+						const response = await fetch("/dsh-restart-autostart/upgrade/status", { cache: "no-store" });
+						if (response.ok) data = await response.json();
+					} catch {
+						// 宿主已经在下线：立刻转入等待恢复，别继续打卡。
+					}
+					if (data === null || data.phase === "restarting") { leaving = true; break; }
+					merge(data);
+					paintUpgrade(t(upgradeStageKey(data.phase)), Math.max(0, Date.now() - beganAt));
+					if (data.phase === "failed" || data.phase === "rolled-back") {
+						// 失败时宿主还活着（根本没重启），停在这里把原因显示出来。
+						const message = typeof data.error === "string" && data.error !== ""
+							? data.error
+							: t("upgradeTimeout");
+						if (alive.current) {
+							setBusyUi(false);
+							setFailure(message);
+						}
+						paintUpgradeFailure(message);
+						return;
+					}
 				}
-				if (data === null || data.phase === "restarting") { leaving = true; break; }
-				merge(data);
-				if (data.phase === "failed" || data.phase === "rolled-back") {
-					// 失败时宿主还活着（根本没重启），停在这里把原因显示出来。
-					if (alive.current) setBusyUi(false);
+				if (!leaving) {
+					if (alive.current) {
+						setBusyUi(false);
+						setFailure(t("upgradeTimeout"));
+					}
+					paintUpgradeFailure(t("upgradeTimeout"));
 					return;
 				}
-			}
-			if (!leaving) {
+
+				// ② 等新宿主回来 —— 与重启完全相同的判据。
+				beganAt = Date.now();
+				paintUpgrade(t("upgradeStageRestart"), 0);
+				let lastPaint = 0;
+				const restored = await waitForService(flow, (tick) => {
+					const now = Date.now();
+					if (now - lastPaint < 100) return;
+					lastPaint = now;
+					if (alive.current) {
+						setElapsed(tick.elapsed);
+						setWaitPhase(tick.phase);
+					}
+					paintUpgrade(t("upgradeStageRestart"), tick.elapsed);
+				});
+				if (restored) {
+					topStatus.clear("upgrade");
+					// 用 replace("/") 而不是 reload()：地址栏里那条 URL 带的是旧进程的
+					// ?token=，新进程必定拒绝（详见 useRestart 里的同一处说明）。
+					window.location.replace("/");
+					return;
+				}
+				paintUpgradeFailure(t("upgradeTimeout"));
 				if (alive.current) {
 					setBusyUi(false);
 					setFailure(t("upgradeTimeout"));
 				}
-				return;
+			} finally {
+				upgradeFlows = Math.max(0, upgradeFlows - 1);
 			}
-
-			// ② 等新宿主回来 —— 与重启完全相同的判据。
-			let lastPaint = 0;
-			const restored = await waitForService(alive, (tick) => {
-				const now = Date.now();
-				if (now - lastPaint < 100) return;
-				lastPaint = now;
-				if (!alive.current) return;
-				setElapsed(tick.elapsed);
-				setWaitPhase(tick.phase);
-			});
-			if (!alive.current) return;
-			if (restored) {
-				// 用 replace("/") 而不是 reload()：地址栏里那条 URL 带的是旧进程的
-				// ?token=，新进程必定拒绝（详见 useRestart 里的同一处说明）。
-				window.location.replace("/");
-				return;
-			}
-			setBusyUi(false);
-			setFailure(t("upgradeTimeout"));
 		}, [merge, t]);
 
 		/**
@@ -878,16 +1054,27 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		const rollback = react.useCallback(async (version = "") => {
 			setFailure("");
 			setBusyUi(true);
+			upgradeFlows += 1;
+			paintUpgrade(t("upgradeStageRollback"), 0);
 			try {
-				const response = await fetch("/dsh-restart-autostart/upgrade/rollback", {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify(version === "" ? {} : { version }),
-				});
-				const data = await response.json().catch(() => ({}));
-				if (data.status) merge(data.status);
-				if (!response.ok || data.ok === false) {
-					setFailure(data.error || data.detail || ("HTTP " + response.status));
+				try {
+					const response = await fetch("/dsh-restart-autostart/upgrade/rollback", {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify(version === "" ? {} : { version }),
+					});
+					const data = await response.json().catch(() => ({}));
+					if (data.status) merge(data.status);
+					if (!response.ok || data.ok === false) {
+						const message = data.error || data.detail || ("HTTP " + response.status);
+						setFailure(message);
+						paintUpgradeFailure(message);
+						return;
+					}
+				} catch (err) {
+					const message = String(err && err.message ? err.message : err);
+					if (alive.current) setFailure(message);
+					paintUpgradeFailure(message);
 					return;
 				}
 				// 回滚只换文件，进程还是旧的 → 必须重启才生效。
@@ -895,22 +1082,30 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 					method: "POST",
 					headers: { "content-type": "application/json" },
 				}).catch(() => {});
+				paintUpgrade(t("upgradeStageRestart"), 0);
 				let lastPaint = 0;
-				const restored = await waitForService(alive, (tick) => {
+				const restored = await waitForService(flow, (tick) => {
 					const now = Date.now();
 					if (now - lastPaint < 100) return;
 					lastPaint = now;
-					if (!alive.current) return;
-					setElapsed(tick.elapsed);
-					setWaitPhase(tick.phase);
+					if (alive.current) {
+						setElapsed(tick.elapsed);
+						setWaitPhase(tick.phase);
+					}
+					paintUpgrade(t("upgradeStageRestart"), tick.elapsed);
 				});
-				if (restored && alive.current) window.location.replace("/");
-			} catch (err) {
-				if (alive.current) setFailure(String(err && err.message ? err.message : err));
+				if (restored) {
+					topStatus.clear("upgrade");
+					window.location.replace("/");
+					return;
+				}
+				paintUpgradeFailure(t("upgradeTimeout"));
+				if (alive.current) setFailure(t("upgradeTimeout"));
 			} finally {
+				upgradeFlows = Math.max(0, upgradeFlows - 1);
 				if (alive.current) setBusyUi(false);
 			}
-		}, [merge]);
+		}, [merge, t]);
 
 		/**
 		 * 拉「已发布版本」列表，供回滚时挑一个更老的版本。
@@ -942,35 +1137,56 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 		const clearSafe = react.useCallback(async () => {
 			setFailure("");
 			setBusyUi(true);
+			upgradeFlows += 1;
+			paintUpgrade(t("upgradeSafeModeRestoring"), 0);
 			try {
-				const response = await fetch("/dsh-restart-autostart/upgrade/safe-mode/clear", {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: "{}",
-				});
-				const data = await response.json().catch(() => ({}));
-				if (data.status) merge(data.status);
-				if (!response.ok || data.ok === false) {
-					setFailure(data.detail || data.error || ("HTTP " + response.status));
+				try {
+					const response = await fetch("/dsh-restart-autostart/upgrade/safe-mode/clear", {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: "{}",
+					});
+					const data = await response.json().catch(() => ({}));
+					if (data.status) merge(data.status);
+					if (!response.ok || data.ok === false) {
+						const message = data.detail || data.error || ("HTTP " + response.status);
+						if (alive.current) setFailure(message);
+						paintUpgradeFailure(message);
+						return;
+					}
+					if (data.restarting !== true) {
+						topStatus.clear("upgrade");
+						return;
+					}
+				} catch (err) {
+					const message = String(err && err.message ? err.message : err);
+					if (alive.current) setFailure(message);
+					paintUpgradeFailure(message);
 					return;
 				}
-				if (data.restarting !== true) return;
 				let lastPaint = 0;
-				const restored = await waitForService(alive, (tick) => {
+				const restored = await waitForService(flow, (tick) => {
 					const now = Date.now();
 					if (now - lastPaint < 100) return;
 					lastPaint = now;
-					if (!alive.current) return;
-					setElapsed(tick.elapsed);
-					setWaitPhase(tick.phase);
+					if (alive.current) {
+						setElapsed(tick.elapsed);
+						setWaitPhase(tick.phase);
+					}
+					paintUpgrade(t("upgradeSafeModeRestoring"), tick.elapsed);
 				});
-				if (restored && alive.current) window.location.replace("/");
-			} catch (err) {
-				if (alive.current) setFailure(String(err && err.message ? err.message : err));
+				if (restored) {
+					topStatus.clear("upgrade");
+					window.location.replace("/");
+					return;
+				}
+				paintUpgradeFailure(t("upgradeTimeout"));
+				if (alive.current) setFailure(t("upgradeTimeout"));
 			} finally {
+				upgradeFlows = Math.max(0, upgradeFlows - 1);
 				if (alive.current) setBusyUi(false);
 			}
-		}, [merge]);
+		}, [merge, t]);
 
 		return { ...state, checking, failure, busyUi, elapsed, waitPhase, refresh, checkNow, start, rollback, clearSafe, loadVersions };
 	}
@@ -982,9 +1198,9 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 	 * 在语义上是一回事；标题栏也不再挤第三个按钮（那里只留「重启」）。
 	 * order 取 10000，确保落在平台那行版本信息之后。
 	 *
-	 * 进度**内联**在这一行下方，不用浮层：通用页是纵向流式布局，行可以自然长高；
-	 * 而浮层贴在标题栏下沿时会被滚动容器裁掉。更关键的是——点下去必须**立刻**有可见
-	 * 变化（按钮变成「升级中…」＋出现进度条），否则会有「点了没反应」的错觉。
+	 * 进度由页面最上方的通栏进度线承载（重启与升级共用）。确认升级后设置面板自动关闭，
+	 * 页面恢复可操作；本行仍显示当前阶段，重新打开设置可见。点下去**立刻**有可见变化
+	 * （顶部进度线出现＋按钮变成「升级中…」），否则会有「点了没反应」的错觉。
 	 * @param props - 插槽 props：`t` 文案函数。
 	 * @returns 行元素树（升级确认弹窗也挂在这里）。
 	 */
@@ -1136,6 +1352,21 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 			]),
 		];
 
+		// 升级进行中：把阶段同步到页面顶部的通栏进度线。
+		// 本页自己发起的流程（upgradeFlows > 0）由 start/rollback/clearSafe 直接驱动进度线，
+		// 这里不覆盖、组件卸载时也不清理——关掉设置面板后进度线仍须留在页面最上方。
+		// 本页只是旁观（另一页签发起）时，由这里跟随服务端状态显示。
+		react.useEffect(() => {
+			if (!running) {
+				if (upgradeFlows === 0) topStatus.clear("upgrade");
+				return undefined;
+			}
+			if (upgradeFlows === 0) paintUpgrade(t(stageKey), stageSeconds * 1000);
+			return () => {
+				if (upgradeFlows === 0) topStatus.clear("upgrade");
+			};
+		}, [running, stageKey, stageSeconds, t]);
+
 		// 安全模式告警：必须说清「服务是好的、插件被摘了、谁可疑」三件事。
 		// 缺任何一件，用户都会以为是自己手滑删了插件。
 		if (inSafe) {
@@ -1159,14 +1390,6 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 				react.createElement("div", { className: "rstb-safeTitle", key: "t" }, t("upgradeSafeModeTitle")),
 				...items,
 			]));
-		}
-
-		if (running) {
-			// 只留一条**扫光**进度条，不再在它下面重复印一遍阶段文案 —— 阶段已经并进
-			// 上面那行状态了。不确定进度就不能画成一个钉住的固定百分比（以前是 30%），
-			// 那条静止的黑条看上去就是「卡死了」。
-			body.push(react.createElement("div", { className: "rstb-track", key: "track" },
-				react.createElement("div", { className: "rstb-bar rstb-barBusy" })));
 		}
 
 		if (!running && !inSafe && u.hasUpdate === true) {
@@ -1244,7 +1467,7 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 					type: "button",
 					className: "rstb-btn",
 					disabled: pick === "",
-					onClick: () => { setPicking(false); if (pick !== "") void u.rollback(pick); },
+					onClick: () => { setPicking(false); closeSettingsModal(); if (pick !== "") void u.rollback(pick); },
 				}, t("upgradeRollbackGo")),
 			]));
 
@@ -1280,6 +1503,7 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 							className: "rstb-btn",
 							onClick: () => {
 								setConfirming("");
+								closeSettingsModal();
 								if (isRestore) void u.clearSafe();
 								else void u.start();
 							},
@@ -1298,19 +1522,12 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 	 * 外观刻意与官方「打开配置文件」一致（同一个 Button 组件、同样的 outline/sm），
 	 * 只把颜色换成 danger —— 重启会中断所有会话与后台任务，视觉上必须先给出警告信号。
 	 *
-	 * 进度与结果用小浮层贴在按钮下方：标题栏高度只有 54px，行内塞不下文字，
-	 * 也不能把标题栏撑高（会顶动整个设置面板的布局）。
+	 * 进度与结果由页面最上方的通栏进度线/错误条承载（旧版「按钮下方小浮层」已移除）。
 	 * @param props - 插槽 props：`t` 文案函数。
-	 * @returns 按钮与（重启中/失败时的）浮层。
+	 * @returns 重启按钮。
 	 */
 	function HeaderRestart({ t }) {
 		const r = useRestart(t);
-		// 浮层关闭：仅用于「失败后用户手动收起」；重启中不允许关，否则看不到进度。
-		const [dismissed, setDismissed] = react.useState(false);
-		// 每次重新发起重启，都要让上一次的「已收起」失效。
-		react.useEffect(() => {
-			if (r.restarting) setDismissed(false);
-		}, [r.restarting]);
 
 		const button = Button !== null
 			? react.createElement(Button, {
@@ -1339,51 +1556,9 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 			maxWidth: 260,
 		}, button);
 
-		/**
-		 * 按钮下方的浮层：重启中显示阶段 + 秒数 + 进度条，失败/超时显示红字。
-		 * 成功时页面马上 replace 到 "/"，无需展示。
-		 */
-		const flyout = (() => {
-			if (dismissed) return null;
-			if (!r.restarting && r.error === "") return null;
-			let percent = 0;
-			if (r.phase === "done") percent = 100;
-			else if (r.phase === "stopping") percent = 35;
-			else if (r.phase === "starting") {
-				percent = 35 + Math.min(60, Math.round((r.elapsed / 12000) * 60));
-			}
-			const label = r.error !== ""
-				? t("failedTip")
-				: r.phase === "done" ? t("restored")
-				: r.phase === "starting" ? t("starting")
-				: t("stopping");
-			const children = [
-				react.createElement("div", { className: "rstb-flyoutHead", key: "head" }, [
-					react.createElement("span", { className: "rstb-flyoutLabel", key: "l" }, label),
-					r.error !== ""
-						? react.createElement("button", {
-							key: "x",
-							type: "button",
-							className: "rstb-flyoutClose",
-							onClick: () => { setDismissed(true); },
-						}, "×")
-						: react.createElement("span", { className: "rstb-flyoutTime", key: "t" },
-							(r.elapsed / 1000).toFixed(1) + "s")
-				])
-			];
-			if (r.error !== "") {
-				children.push(react.createElement("div", { className: "rstb-flyoutError", key: "err" }, r.error));
-			} else {
-				children.push(react.createElement("div", { className: "rstb-track", key: "track" },
-					react.createElement("div", {
-						className: "rstb-bar" + (r.phase === "done" ? " rstb-barDone" : ""),
-						style: { width: percent + "%" }
-					})));
-			}
-			return react.createElement("div", { className: "rstb-flyout", key: "flyout" }, children);
-		})();
-
-		const node = react.createElement("div", { className: "rstb-headerAction" }, [trigger, flyout]);
+		// 旧版「按钮下方小浮层」已按用户要求移除；重启进度改由页面顶部通栏进度线承载，
+		// 失败/超时的错误条也由顶层 shell.overlay 渲染（不依赖本组件存活、不遮罩页面）。
+		const node = react.createElement("div", { className: "rstb-headerAction" }, [trigger]);
 
 		if (!r.confirming) return node;
 		return react.createElement("div", { className: "rstb-headerAction" }, [
@@ -1918,6 +2093,15 @@ window.__ModuleLoader__.load({ id: "dsh-restart-autostart", factory: (require) =
 			locale: NS,
 			inject: () => ({ t })
 		}, WechatNotifyCard));
+
+		// ⑤ 顶部进度线 / 错误条：挂根级 shell.overlay，设置面板关闭后仍覆盖整页最上方。
+		// 旧版 DSH 没有该槽时 inject 会等待，不影响其余注册。
+		ctx.slots.inject("shell.overlay", () => ctx.slots.register({
+			name: "shell.overlay",
+			id: NS + "/top-status",
+			order: 2000,
+			locale: NS
+		}, TopStatusLayer));
 	}
 
 	exports.apply = apply;
